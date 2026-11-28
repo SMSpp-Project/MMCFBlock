@@ -54,7 +54,9 @@ namespace SMSpp_di_unipi_it
  *  y \in \{ 0 , 1 \}^{ |A| }
  * \f]
  * i.e., an arc can only carry flow if it is opened, paying its fixed cost
- * F_j. The data are those of a MMCFBlock (with its fixed costs F, which the
+ * F_j; if a budget K_A has been given [see set_budget()], at most K_A arcs
+ * can be opened, i.e., also \f$ \sum_{ j \in A } y_j \leq K_A \f$.
+ * The data are those of a MMCFBlock (with its fixed costs F, which the
  * MMCFBlock itself does not use), which the MMCFNetworkDesignBlock owns;
  * \f$ \bar{u}_j \f$ and \f$ \bar{u}^k_j \f$ are the capacities that
  * MMCFBlock::get_design_capacity() gives.
@@ -82,6 +84,16 @@ namespace SMSpp_di_unipi_it
  *   and the Solver registered to the copy (typically a LagrangianDualSolver
  *   that relaxes the mutual capacities, with a MCF Solver per commodity) is
  *   run.
+ *
+ * - 2, "separable": the reformulation of Frangioni, Gendron and Gorgone
+ *   (2024) with a copy z of the y, whose sub-Block are one AbstractBlock
+ *   per arc j, with the flows x^k_j of the commodities that can use it, z_j,
+ *   the mutual capacity constraint and the forcing ones, and one last
+ *   AbstractBlock with the y, their fixed costs and the budget constraint
+ *   (if any); the MMCFNetworkDesignBlock itself has the flow conservation
+ *   constraints of each commodity and the copy constraints z_j = y_j, so
+ *   that relaxing them, e.g., by a LagrangianDualSolver, separates the
+ *   problem into one small MILP per arc and one over the y.
  *
  * The Benders cut is obtained by weak duality, and hence it is valid
  * whatever the precision of that Solver: given the multipliers lambda >= 0
@@ -119,7 +131,8 @@ class MMCFNetworkDesignBlock : public Block
  /// the formulations of the MMCFNetworkDesignBlock
  enum formulation_type {
   kMonolithic = 0 ,  ///< the MMCFBlock is the sub-Block
-  kBenders = 1       ///< y, v and the Benders cuts of a hidden copy
+  kBenders = 1 ,     ///< y, v and the Benders cuts of a hidden copy
+  kSeparable = 2     ///< one sub-Block per arc and one with the y
   };
 
 /*--------------------------------------------------------------------------*/
@@ -153,7 +166,8 @@ class MMCFNetworkDesignBlock : public Block
  /// extends Block::deserialize( netCDF::NcGroup )
  /** The netCDF group of a MMCFNetworkDesignBlock has a sub-group
   * "MMCFBlock", the netCDF group of the MMCFBlock [see
-  * MMCFBlock::deserialize()], with the fixed costs F. */
+  * MMCFBlock::deserialize()], with the fixed costs F, and an optional
+  * dimension "Budget", the budget K_A [see set_budget()]. */
 
  void deserialize( const netCDF::NcGroup & group ) override;
 
@@ -161,6 +175,14 @@ class MMCFNetworkDesignBlock : public Block
  /// extends Block::serialize( netCDF::NcGroup ), as deserialize() reads
 
  void serialize( netCDF::NcGroup & group ) const override;
+
+/*--------------------------------------------------------------------------*/
+ /// sets the budget K_A, the most arcs that can be opened
+ /** Sets the budget K_A of the arcs that can be opened, Inf< Index >() (the
+  * default) meaning that there is none; it must be called before the
+  * constraints are generated. */
+
+ void set_budget( Index budget );
 
 /*--------------------------------------------------------------------------*/
  /// generates the design Variable, and the epigraph one in kBenders
@@ -171,7 +193,8 @@ class MMCFNetworkDesignBlock : public Block
   * default; if \p stvv is nullptr, it is taken from the BlockConfig, and
   * the default is kMonolithic. In kBenders, this also constructs the
   * hidden copy and applies to it the extra Configuration of the
-  * BlockConfig. */
+  * BlockConfig; in kSeparable, it constructs the sub-Block with their
+  * Variable. */
 
  void generate_abstract_variables( Configuration * stvv = nullptr )
   override;
@@ -181,7 +204,9 @@ class MMCFNetworkDesignBlock : public Block
  /** In kMonolithic, the constraints of the MMCFBlock, to which \p stcc is
   * passed [see MMCFBlock::generate_abstract_constraints()]; in kBenders,
   * the (empty) group of the Benders cuts, and the cut at y = 1, so that
-  * the Objective is bounded from the start. */
+  * the Objective is bounded from the start; in kSeparable, the flow
+  * conservation and copy constraints, and those of the sub-Block. The
+  * budget constraint, if any, is with the y. */
 
  void generate_abstract_constraints( Configuration * stcc = nullptr )
   override;
@@ -198,6 +223,8 @@ class MMCFNetworkDesignBlock : public Block
 
 /*--------------------------------------------------------------------------*/
  /// the Objective: the fixed costs of the open arcs, and v in kBenders
+ /** In kSeparable, the Objective of the MMCFNetworkDesignBlock has no
+  * Variable, the costs being in those of the sub-Block. */
 
  void generate_objective( Configuration * objc = nullptr ) override;
 
@@ -223,7 +250,12 @@ class MMCFNetworkDesignBlock : public Block
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
  /// the design Variable of arc j
 
- [[nodiscard]] ColVariable * get_y( Index j ) { return( & v_y[ j ] ); }
+ [[nodiscard]] ColVariable * get_y( Index j ) { return( & ( *p_y )[ j ] ); }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+ /// the budget K_A, Inf< Index >() if there is none
+
+ [[nodiscard]] Index get_budget( void ) const { return( f_budget ); }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
  /// the epigraph Variable of the cost of the flow, in kBenders
@@ -289,6 +321,21 @@ class MMCFNetworkDesignBlock : public Block
 
  void set_subproblem_capacities( const std::vector< double > & y );
 
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+ /// the sub-Block of kSeparable, with their Variable
+
+ void generate_separable_variables( void );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+ /// the constraints of kSeparable, of the sub-Block and of the father
+
+ void generate_separable_constraints( void );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -*/
+ /// the Objective of the sub-Block of kSeparable
+
+ void generate_separable_objectives( void );
+
 /*--------------------------------------------------------------------------*/
 /*---------------------------- PRIVATE FIELDS ------------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -302,7 +349,21 @@ class MMCFNetworkDesignBlock : public Block
  std::vector< ColVariable > v_y;  ///< the design Variable
  ColVariable v_epi;               ///< the epigraph Variable, in kBenders
 
+ /// the design Variable: v_y, or those of the last sub-Block in kSeparable
+ std::vector< ColVariable > * p_y = & v_y;
+
+ Index f_budget = Inf< Index >();  ///< the budget K_A
+ FRowConstraint f_budget_cnst;     ///< its constraint, if not kSeparable
+
  std::list< FRowConstraint > v_cuts;  ///< the Benders cuts
+
+ /// in kSeparable, the x^k_j of each arc j, and the commodities they are of
+ std::vector< std::vector< ColVariable > * > v_x;
+ std::vector< std::vector< Index > > v_comm;
+ std::vector< ColVariable * > v_z;            ///< the z_j, idem
+ std::vector< FRowConstraint > v_flow;        ///< the flow conservation
+ std::vector< FRowConstraint > v_copy;        ///< z_j = y_j
+ std::vector< FRealObjective > v_sobj;        ///< those of the sub-Block
 
  FRealObjective f_obj;            ///< the Objective
 

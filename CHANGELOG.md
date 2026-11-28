@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- the separable formulation of `MMCFNetworkDesignBlock` (`kSeparable`, the
+  int 2 of the Configuration of its static Variable): one `AbstractBlock`
+  per arc, with its flows, a copy z_j of y_j, the mutual capacity and the
+  forcing constraints, and one with the y, the flow conservation and copy
+  constraints being in the father, so that a `LagrangianDualSolver` that
+  relaxes them solves one small MILP per arc and one over the y
+
+- the budget of `MMCFNetworkDesignBlock`, at most K_A open arcs
+  (`set_budget()`, the dimension `Budget` of its netCDF group), in all its
+  formulations
+
 ### Changed
 
 - the makefiles give the shared library of the module by default, a DLL on

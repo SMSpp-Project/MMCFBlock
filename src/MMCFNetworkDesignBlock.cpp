@@ -16,6 +16,7 @@
 
 #include "MMCFNetworkDesignBlock.h"
 
+#include "AbstractBlock.h"
 #include "BlockSolverConfig.h"
 #include "CDASolver.h"
 
@@ -63,6 +64,9 @@ void MMCFNetworkDesignBlock::deserialize( const netCDF::NcGroup & group )
  f_mmcf = new MMCFBlock();
  f_mmcf->deserialize( sg );
 
+ if( auto d = group.getDim( "Budget" ) ; ! d.isNull() )
+  f_budget = d.getSize();
+
  Block::deserialize( group );
  }
 
@@ -76,6 +80,19 @@ void MMCFNetworkDesignBlock::serialize( netCDF::NcGroup & group ) const
   auto sg = group.addGroup( "MMCFBlock" );
   f_mmcf->serialize( sg );
   }
+
+ if( f_budget < Inf< Index >() )
+  group.addDim( "Budget" , f_budget );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void MMCFNetworkDesignBlock::set_budget( Index budget )
+{
+ if( AR & HasCons )
+  throw( std::logic_error( "MMCFNetworkDesignBlock::set_budget: the "
+			   "constraints have been generated already" ) );
+ f_budget = budget;
  }
 
 /*--------------------------------------------------------------------------*/
@@ -103,9 +120,16 @@ void MMCFNetworkDesignBlock::generate_abstract_variables(
    f_form = c->f_value.first;
    f_slack_scale = c->f_value.second;
    }
- if( ( f_form != kMonolithic ) && ( f_form != kBenders ) )
+ if( ( f_form != kMonolithic ) && ( f_form != kBenders ) &&
+     ( f_form != kSeparable ) )
   throw( std::invalid_argument( _prfx + "unknown formulation " +
 				std::to_string( f_form ) ) );
+
+ if( f_form == kSeparable ) {
+  generate_separable_variables();
+  AR |= HasVar;
+  return;
+  }
 
  // the design Variable- - - - - - - - - - - - - - - - - - - - - - - - - - -
  const Index m = f_mmcf->get_NArcs();
@@ -172,6 +196,24 @@ void MMCFNetworkDesignBlock::generate_abstract_constraints(
 
  if( ! ( AR & HasVar ) )
   generate_abstract_variables();
+
+ if( f_form == kSeparable ) {
+  generate_separable_constraints();
+  AR |= HasCons;
+  return;
+  }
+
+ // the budget constraint, sum_j y_j <= K_A, if there is a budget
+ if( f_budget < Inf< Index >() ) {
+  LinearFunction::v_coeff_pair coeffs( v_y.size() );
+  for( Index j = 0 ; j < v_y.size() ; ++j )
+   coeffs[ j ] = std::make_pair( & v_y[ j ] , double( 1 ) );
+  f_budget_cnst.set_lhs( -Inf< double >() );
+  f_budget_cnst.set_rhs( double( f_budget ) );
+  f_budget_cnst.set_function( new LinearFunction( std::move( coeffs ) ,
+						  0 ) );
+  add_static_constraint( f_budget_cnst , "Budget" );
+  }
 
  if( f_form == kMonolithic ) {
   // the Configuration of the constraints is the one of the MMCFBlock, e.g.,
@@ -240,9 +282,12 @@ void MMCFNetworkDesignBlock::generate_objective( Configuration * objc )
  f_obj.set_sense( Objective::eMin , eNoMod );
  set_objective( & f_obj );
 
- // the costs of the flow are in the MCFBlock, in kMonolithic
+ // the costs of the flow are in the MCFBlock, in kMonolithic, and all
+ // the costs in the sub-Block, in kSeparable
  if( f_form == kMonolithic )
   f_mmcf->generate_objective();
+ if( f_form == kSeparable )
+  generate_separable_objectives();
 
  AR |= HasObj;
  }
@@ -413,6 +458,181 @@ bool MMCFNetworkDesignBlock::separate_Benders_cut( double eps_rel )
 
 /*--------------------------------------------------------------------------*/
 
+void MMCFNetworkDesignBlock::generate_separable_variables( void )
+{
+ const Index m = f_mmcf->get_NArcs();
+ const auto & C = f_mmcf->get_C();
+
+ // one AbstractBlock per arc j, with the x^k_j of the commodities k that
+ // can use it and z_j
+ v_x.assign( m , nullptr );
+ v_z.assign( m , nullptr );
+ v_comm.assign( m , {} );
+ for( Index j = 0 ; j < m ; ++j ) {
+  auto ab = new AbstractBlock( this );
+  for( Index k = 0 ; k < f_mmcf->get_NComm() ; ++k )
+   if( C[ k ][ j ] < Inf< MCFBlock::CNumber >() )
+    v_comm[ j ].push_back( k );
+
+  auto x = new std::vector< ColVariable >( v_comm[ j ].size() );
+  for( auto & xk : *x )
+   xk.set_type( ColVariable::kNonNegative , eNoMod );
+  ab->add_static_variable( *x , "x" );
+
+  auto z = new std::vector< ColVariable >( 1 );
+  z->front().set_type( ColVariable::kBinary , eNoMod );
+  ab->add_static_variable( *z , "z" );
+
+  v_x[ j ] = x;
+  v_z[ j ] = & z->front();
+  add_nested_Block( ab );
+  }
+
+ // and the last one with the y
+ auto yb = new AbstractBlock( this );
+ auto y = new std::vector< ColVariable >( m );
+ for( auto & yj : *y )
+  yj.set_type( ColVariable::kBinary , eNoMod );
+ yb->add_static_variable( *y , "y" );
+ p_y = y;
+ add_nested_Block( yb );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void MMCFNetworkDesignBlock::generate_separable_constraints( void )
+{
+ const Index m = f_mmcf->get_NArcs();
+ const Index n = f_mmcf->get_NNodes();
+ const Index nc = f_mmcf->get_NComm();
+ const auto & Startn = f_mmcf->get_Startn();
+ const auto & Endn = f_mmcf->get_Endn();
+ const auto & B = f_mmcf->get_B();
+
+ // those of the arcs: sum_k x^k_j <= ubar_j z_j, x^k_j <= ubar^k_j z_j
+ for( Index j = 0 ; j < m ; ++j ) {
+  auto ab = static_cast< AbstractBlock * >( v_Block[ j ] );
+  auto & x = *v_x[ j ];
+
+  auto mut = new std::vector< FRowConstraint >( 1 );
+  LinearFunction::v_coeff_pair coeffs( x.size() + 1 );
+  for( Index t = 0 ; t < x.size() ; ++t )
+   coeffs[ t ] = std::make_pair( & x[ t ] , double( 1 ) );
+  coeffs.back() = std::make_pair( v_z[ j ] ,
+			  - double( f_mmcf->get_design_capacity( j ) ) );
+  mut->front().set_lhs( -Inf< double >() );
+  mut->front().set_rhs( 0 );
+  mut->front().set_function( new LinearFunction( std::move( coeffs ) , 0 ) );
+  ab->add_static_constraint( *mut , "Mutual" );
+
+  auto frc = new std::vector< FRowConstraint >( x.size() );
+  for( Index t = 0 ; t < x.size() ; ++t ) {
+   LinearFunction::v_coeff_pair p( 2 );
+   p[ 0 ] = std::make_pair( & x[ t ] , double( 1 ) );
+   p[ 1 ] = std::make_pair( v_z[ j ] , - double(
+		    f_mmcf->get_design_capacity( v_comm[ j ][ t ] , j ) ) );
+   ( *frc )[ t ].set_lhs( -Inf< double >() );
+   ( *frc )[ t ].set_rhs( 0 );
+   ( *frc )[ t ].set_function( new LinearFunction( std::move( p ) , 0 ) );
+   }
+  ab->add_static_constraint( *frc , "Forcing" );
+  }
+
+ // the budget, with the y
+ if( f_budget < Inf< Index >() ) {
+  auto yb = static_cast< AbstractBlock * >( v_Block[ m ] );
+  auto bdg = new std::vector< FRowConstraint >( 1 );
+  LinearFunction::v_coeff_pair coeffs( m );
+  for( Index j = 0 ; j < m ; ++j )
+   coeffs[ j ] = std::make_pair( & ( *p_y )[ j ] , double( 1 ) );
+  bdg->front().set_lhs( -Inf< double >() );
+  bdg->front().set_rhs( double( f_budget ) );
+  bdg->front().set_function( new LinearFunction( std::move( coeffs ) , 0 ) );
+  yb->add_static_constraint( *bdg , "Budget" );
+  }
+
+ // the flow conservation of each commodity k at each node i, out - in =
+ // B^k_i, as in the knapsack structure of the MMCFBlock; the nodes that
+ // no arc of k touches have none
+ std::vector< LinearFunction::v_coeff_pair > fc( nc * n );
+ for( Index j = 0 ; j < m ; ++j ) {
+  if( Startn[ j ] == Endn[ j ] )
+   continue;
+  for( Index t = 0 ; t < v_comm[ j ].size() ; ++t ) {
+   const Index k = v_comm[ j ][ t ];
+   auto xk = & ( *v_x[ j ] )[ t ];
+   fc[ k * n + Startn[ j ] - 1 ].push_back( std::make_pair( xk , 1.0 ) );
+   fc[ k * n + Endn[ j ] - 1 ].push_back( std::make_pair( xk , -1.0 ) );
+   }
+  }
+
+ Index cnt = 0;
+ for( auto & c : fc )
+  if( ! c.empty() )
+   ++cnt;
+ v_flow.resize( cnt );
+ auto f = v_flow.begin();
+ for( Index k = 0 ; k < nc ; ++k )
+  for( Index i = 0 ; i < n ; ++i ) {
+   const double b = B.empty() ? 0 : double( B[ k ][ i ] );
+   auto & c = fc[ k * n + i ];
+   if( c.empty() ) {
+    if( b != 0 )
+     throw( std::logic_error( "MMCFNetworkDesignBlock::generate_abstract_"
+			      "constraints: a node with a deficit has no "
+			      "arc" ) );
+    continue;
+    }
+   f->set_both( b );
+   f->set_function( new LinearFunction( std::move( c ) , 0 ) );
+   ++f;
+   }
+ add_static_constraint( v_flow , "Flow" );
+
+ // and the copy constraints z_j - y_j = 0
+ v_copy.resize( m );
+ for( Index j = 0 ; j < m ; ++j ) {
+  LinearFunction::v_coeff_pair p( 2 );
+  p[ 0 ] = std::make_pair( v_z[ j ] , double( 1 ) );
+  p[ 1 ] = std::make_pair( & ( *p_y )[ j ] , double( -1 ) );
+  v_copy[ j ].set_both( 0 );
+  v_copy[ j ].set_function( new LinearFunction( std::move( p ) , 0 ) );
+  }
+ add_static_constraint( v_copy , "Copy" );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void MMCFNetworkDesignBlock::generate_separable_objectives( void )
+{
+ const Index m = f_mmcf->get_NArcs();
+ const auto & C = f_mmcf->get_C();
+ const auto & F = f_mmcf->get_F();
+
+ // the costs of the flows in the sub-Block of each arc, the fixed costs in
+ // the one of the y
+ v_sobj.resize( m + 1 );
+ for( Index j = 0 ; j <= m ; ++j ) {
+  LinearFunction::v_coeff_pair coeffs;
+  if( j < m ) {
+   for( Index t = 0 ; t < v_comm[ j ].size() ; ++t )
+    if( C[ v_comm[ j ][ t ] ][ j ] != 0 )
+     coeffs.push_back( std::make_pair( & ( *v_x[ j ] )[ t ] ,
+				       double( C[ v_comm[ j ][ t ] ][ j ] ) ) );
+   }
+  else
+   for( Index i = 0 ; i < m ; ++i )
+    if( ( i < F.size() ) && ( F[ i ] != 0 ) )
+     coeffs.push_back( std::make_pair( & ( *p_y )[ i ] , double( F[ i ] ) ) );
+
+  v_sobj[ j ].set_function( new LinearFunction( std::move( coeffs ) , 0 ) );
+  v_sobj[ j ].set_sense( Objective::eMin , eNoMod );
+  v_Block[ j ]->set_objective( & v_sobj[ j ] );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+
 Solution * MMCFNetworkDesignBlock::get_Solution( Configuration * solc ,
 						 bool emptys )
 {
@@ -427,6 +647,9 @@ Solution * MMCFNetworkDesignBlock::get_Solution( Configuration * solc ,
 void MMCFNetworkDesignBlock::guts_of_destructor( void )
 {
  Constraint::clear( v_cuts );
+ Constraint::clear( v_flow );
+ Constraint::clear( v_copy );
+ f_budget_cnst.clear();
  f_obj.clear();
  reset_objective();
 
@@ -436,10 +659,13 @@ void MMCFNetworkDesignBlock::guts_of_destructor( void )
   f_sub = nullptr;
   }
 
- // in kMonolithic the MMCFBlock is a sub-Block, and Block deletes it
- if( ! v_Block.empty() )
-  reset_nested_Block();
- else
+ // in kMonolithic the MMCFBlock is a sub-Block, and Block deletes it; in
+ // kSeparable the sub-Block are the AbstractBlock, which delete their
+ // Variable and Constraint (and clear their Objective)
+ const bool mmcfsub = ( ! v_Block.empty() ) && ( v_Block.front() == f_mmcf );
+ reset_static_constraints();
+ reset_nested_Block();
+ if( ! mmcfsub )
   delete f_mmcf;
  f_mmcf = nullptr;
 
@@ -447,6 +673,14 @@ void MMCFNetworkDesignBlock::guts_of_destructor( void )
  reset_dynamic_constraints();
  v_y.clear();
  v_ylast.clear();
+ v_x.clear();
+ v_z.clear();
+ v_comm.clear();
+ v_flow.clear();
+ v_copy.clear();
+ v_sobj.clear();
+ p_y = & v_y;
+ f_budget = Inf< Index >();
  AR = 0;
  f_form = kMonolithic;
  }
