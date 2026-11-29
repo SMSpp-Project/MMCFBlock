@@ -33,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the one of `smspp_install_rpath()`, with no test on the system or on the
   compiler [see `SMSppModule.cmake` of SMS++]; CMake 3.24 or later is needed
 
+### Fixed
+
+- the exceptions of `MMCFBlock` say the method that throws them, as
+  `MMCFBlock::load: can't open file <file>.nod`, in which the name of the
+  file was glued to the message
+
 ## [0.7.0] - 2026-11-16
 
 

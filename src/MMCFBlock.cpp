@@ -50,21 +50,23 @@ using Index = Block::Index;
 /*--------------------------------------------------------------------------*/
 
 #define GOODN( n ) if( ( n <= 0 ) || ( Index( n ) > NNodes ) )	\
- throw( std::invalid_argument( "Invalid actual node name" ) )
+ throw( std::invalid_argument( "MMCFBlock::load: Invalid actual node name" ) )
 
 #define GOODN2( n ) if( ( ( n <= 0 ) || ( Index( n ) > NNodes ) ) && \
 			( n != -1 ) ) \
- throw( std::invalid_argument( "Invalid generic node name" ) )
+ throw( std::invalid_argument( "MMCFBlock::load: Invalid generic node name" ) )
 
 #define GOODP( k ) if( ( k <= 0 ) || ( Index( k ) > NumProd ) ) \
- throw( std::invalid_argument( "Invalid actual product name" ) )
+ throw( std::invalid_argument( "MMCFBlock::load: " \
+                               "Invalid actual product name" ) )
 
 #define GOODP2( k ) if( ( ( k <= 0 ) || ( Index( k ) > NumProd ) ) && \
 			( k != -1 ) ) \
- throw( std::invalid_argument( "Invalid generic product name" ) )
+ throw( std::invalid_argument( "MMCFBlock::load: " \
+                               "Invalid generic product name" ) )
 
 #define GOODL( l ) if( Index( l ) > NCnst ) \
- throw( std::invalid_argument( "Invalid link name" ) )
+ throw( std::invalid_argument( "MMCFBlock::load: Invalid link name" ) )
 
 /*--------------------------------------------------------------------------*/
 /*----------------------------- FUNCTIONS ----------------------------------*/
@@ -101,7 +103,7 @@ void MMCFBlock::load( const std::string & input , char frmt )
 
  if( ( frmt != 'm' ) && ( frmt != 'p' ) && ( frmt != 'd' ) &&
      ( frmt != 'o' ) && ( frmt != 'u' ) )
-  throw( std::invalid_argument( "invalid file type" +
+  throw( std::invalid_argument( "MMCFBlock::load: invalid file type " +
 				std::string( 1 , frmt ) ) );
 
  // reading general informations- - - - - - - - - - - - - - - - - - - - - - -
@@ -110,7 +112,8 @@ void MMCFBlock::load( const std::string & input , char frmt )
  std::string fname = input + ".nod";
  std::ifstream inputS( fname );
  if( ! inputS.is_open() )
-  throw( std::invalid_argument( "can't open file" + fname ) );
+  throw( std::invalid_argument( "MMCFBlock::load: "
+                                "can't open file " + fname ) );
 
  inputS >> NComm;
  inputS >> NNodes;
@@ -118,13 +121,14 @@ void MMCFBlock::load( const std::string & input , char frmt )
  inputS >> NCnst;
 
  if( NNodes <= 1 )
-  throw( std::invalid_argument( "wrong node number" ) );
+  throw( std::invalid_argument( "MMCFBlock::load: wrong node number" ) );
  if( NArcs <= 0 )
-  throw( std::invalid_argument( "wrong arc number" ) );
+  throw( std::invalid_argument( "MMCFBlock::load: wrong arc number" ) );
  if( NComm <= 0 )
-  throw( std::invalid_argument( "wrong commodity number" ) );
+  throw( std::invalid_argument( "MMCFBlock::load: wrong commodity number" ) );
  if( NCnst > NArcs )
-  throw( std::invalid_argument( "wrong constraints number" ) );
+  throw( std::invalid_argument( "MMCFBlock::load: "
+                                "wrong constraints number" ) );
 
  inputS.close();
 
@@ -155,7 +159,8 @@ void MMCFBlock::load( const std::string & input , char frmt )
   inputS.clear();        // ensure failbits are not left dirty
   inputS.open( fname );  // commodities can be told from supplies
   if( ! inputS.is_open() )
-   throw( std::invalid_argument( "can't open file" + fname ) );
+   throw( std::invalid_argument( "MMCFBlock::load: "
+                                 "can't open file " + fname ) );
 
   int origin;   // the *.sup file is read once here just to count the number
   int dest;     // of commodities: the actual data reading will be done later
@@ -261,7 +266,8 @@ void MMCFBlock::load( const std::string & input , char frmt )
  inputS.clear();        // ensure failbits are not left dirty
  inputS.open( fname );  // the right name is already there
  if( ! inputS.is_open() )
-  throw( std::invalid_argument( "can't open file" + fname ) );
+  throw( std::invalid_argument( "MMCFBlock::load: "
+                                "can't open file " + fname ) );
 
  switch( frmt ) {
  case( 'm' ): // mnetgen format - - - - - - - - - - - - - - - - - - - - - - -
@@ -300,7 +306,8 @@ void MMCFBlock::load( const std::string & input , char frmt )
    GOODN2( dest );
    if( ( ( origin == -1 ) && ( dest == -1 ) ) ||
        ( ( origin != -1 ) && ( dest != -1 ) ) )
-    throw( std::invalid_argument( "exactly one p/d in PSP" ) );
+    throw( std::invalid_argument( "MMCFBlock::load: "
+                                  "exactly one p/d in PSP" ) );
 
    int comm;
    inputS >> comm;
@@ -442,7 +449,8 @@ void MMCFBlock::load( const std::string & input , char frmt )
  inputS.clear();        // ensure failbits are not left dirty
  inputS.open( fname );
  if( ! inputS.is_open() )
-  throw( std::invalid_argument( "can't open file" + fname ) );
+  throw( std::invalid_argument( "MMCFBlock::load: "
+                                "can't open file " + fname ) );
 
  if( frmt == 'm' ) {  // mnetgen format - - - - - - - - - - - - - - - - - - -
   Index who;  // it is dealt with separately, since it's simpler: the
@@ -450,7 +458,7 @@ void MMCFBlock::load( const std::string & input , char frmt )
 
   while( inputS >> who ) {
    if( ( who <= 0 ) || ( who > NArcs ) )
-    throw( std::invalid_argument( "invalid arc name" ) );
+    throw( std::invalid_argument( "MMCFBlock::load: invalid arc name" ) );
    who--;
 
    Index from;
@@ -461,7 +469,7 @@ void MMCFBlock::load( const std::string & input , char frmt )
    inputS >> to;
    GOODN( to );
    if( from == to )
-    throw( std::invalid_argument( "self-loop" ) );
+    throw( std::invalid_argument( "MMCFBlock::load: self-loop" ) );
 
    int comm;
    inputS >> comm;
@@ -507,7 +515,7 @@ void MMCFBlock::load( const std::string & input , char frmt )
    inputS >> to;
    GOODN( to );
    if( from == to )
-    throw( std::invalid_argument( "self-loop" ) );
+    throw( std::invalid_argument( "MMCFBlock::load: self-loop" ) );
 
    int comm;
    inputS >> comm;
@@ -698,7 +706,8 @@ void MMCFBlock::load( const std::string & input , char frmt )
  inputS.clear();        // ensure failbits are not left dirty
  inputS.open( fname );
  if( ! inputS.is_open() )
-  throw( std::invalid_argument( "can't open file" + fname ) );
+  throw( std::invalid_argument( "MMCFBlock::load: "
+                                "can't open file " + fname ) );
 
  for( Index i = 0 ; i < NCnst ; ) {
   Index j;
@@ -764,11 +773,11 @@ void MMCFBlock::load( std::istream & input , char frmt )
  NCnst = NArcs;
 
  if( NNodes <= 1 )
-  throw( std::invalid_argument( "wrong node number" ) );
+  throw( std::invalid_argument( "MMCFBlock::load: wrong node number" ) );
  if( NArcs <= 0 )
-  throw( std::invalid_argument( "wrong arc number" ) );
+  throw( std::invalid_argument( "MMCFBlock::load: wrong arc number" ) );
  if( NComm <= 0 )
-  throw( std::invalid_argument( "wrong commodity number" ) );
+  throw( std::invalid_argument( "MMCFBlock::load: wrong commodity number" ) );
 
  // allocating and initializing memory- - - - - - - - - - - - - - - - - - - -
  // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -831,7 +840,7 @@ void MMCFBlock::load( std::istream & input , char frmt )
    input >> Startn[ i ];
    GOODN( Startn[ i ] );
    if( Startn[ i ] == Endn[ i ] )
-    throw( std::invalid_argument( "self-loop" ) );
+    throw( std::invalid_argument( "MMCFBlock::load: self-loop" ) );
 
    input >> F[ i ];
    
@@ -908,7 +917,7 @@ void MMCFBlock::load( std::istream & input , char frmt )
    GOODN( Endn[ i ] );
 
    if( Startn[ i ] == Endn[ i ] )
-    throw( std::invalid_argument( "self-loop" ) );
+    throw( std::invalid_argument( "MMCFBlock::load: self-loop" ) );
    }
 
   if( NXtrC ) {  // if there are "extra" constraints- - - - - - - - - - - - -
@@ -1307,7 +1316,8 @@ void MMCFBlock::generate_abstract_constraints( Configuration * stcc )
    MCs.resize( NCnst );
    for( Index j = 0 ; j < NCnst ; ++j ) {
     if( UTot[ Active[ j ] ] >= Inf< double >() )
-     throw( std::logic_error( "Constraint required to have a finite rhs" ) );
+     throw( std::logic_error( "MMCFBlock::generate_abstract_constraints: "
+                              "Constraint required to have a finite rhs" ) );
 
     MCs[ j ].set_function( new LinearFunction(
 				  std::move( coeffs[ Active[ j ] ] ) , 0 ) );
@@ -1319,7 +1329,8 @@ void MMCFBlock::generate_abstract_constraints( Configuration * stcc )
    MCs.resize( get_NArcs() );
    for( Index j = 0 ; j < get_NArcs() ; ++j ) {
     if( UTot[ j ] >= Inf< double >() )
-     throw( std::logic_error( "Constraint required to have a finite rhs" ) );
+     throw( std::logic_error( "MMCFBlock::generate_abstract_constraints: "
+                              "Constraint required to have a finite rhs" ) );
     MCs[ j ].set_rhs( UTot[ j ] );
     MCs[ j ].set_lhs( -Inf< double >() );
     MCs[ j ].set_function( new LinearFunction( std::move( coeffs[ j ] ) ,
@@ -1432,9 +1443,9 @@ void MMCFBlock::PreProcess( FNumber IncUk , FNumber DecUk ,
 			    FNumber ChgDfct , CNumber DecCsts )
 {
  if( ChgDfct >= Inf< double >() )
-  throw( std::invalid_argument( "infinite ChgDfct" ) );
+  throw( std::invalid_argument( "MMCFBlock::PreProcess: infinite ChgDfct" ) );
  if( DecCsts > Inf< double >() )
-  throw( std::invalid_argument( "infinite DecCsts" ) );
+  throw( std::invalid_argument( "MMCFBlock::PreProcess: infinite DecCsts" ) );
 
  // allocate (temporary) data structures- - - - - - - - - - - - - - - - - - -
  // - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - -
@@ -1487,7 +1498,8 @@ void MMCFBlock::PreProcess( FNumber IncUk , FNumber DecUk ,
 
    if( C[ k ][ j ] < DecCsts ) {
     if( tMF >= Inf< double >() )
-     throw( std::invalid_argument( "negative cost, infinite capacity" ) );
+     throw( std::invalid_argument( "MMCFBlock::PreProcess: "
+                                   "negative cost, infinite capacity" ) );
     maxUk += tMF;
     }
    }
@@ -1748,41 +1760,48 @@ void MMCFBlock::deserialize( const netCDF::NcGroup & group )
 
  auto nn = group.getDim( "NNodes" );
  if( nn.isNull() )
-  throw( std::logic_error( "NNodes dimension is required" ) );
+  throw( std::logic_error( "MMCFBlock::deserialize: "
+                           "NNodes dimension is required" ) );
  NNodes = nn.getSize();
 
  auto na = group.getDim( "NArcs" );
  if( na.isNull() )
-  throw( std::logic_error( "NArcs dimension is required" ) );
+  throw( std::logic_error( "MMCFBlock::deserialize: "
+                           "NArcs dimension is required" ) );
  NArcs = na.getSize();
  
  auto nc = group.getDim( "NComm" );
  if( nc.isNull() )
-  throw( std::logic_error( "NComm dimension is required" ) );
+  throw( std::logic_error( "MMCFBlock::deserialize: "
+                           "NComm dimension is required" ) );
  NComm = nc.getSize();
  
  auto ncnst = group.getDim( "NCnst" );
  if( ncnst.isNull() )
-  throw( std::logic_error( "NCnst dimension is required" ) );
+  throw( std::logic_error( "MMCFBlock::deserialize: "
+                           "NCnst dimension is required" ) );
  NCnst = ncnst.getSize();
  
  auto sn = group.getVar( "SN" );
  if( sn.isNull() )
-  throw( std::logic_error( "Starting Nodes not found" ) );
+  throw( std::logic_error( "MMCFBlock::deserialize: "
+                           "Starting Nodes not found" ) );
 
  Startn.resize( NArcs );
  sn.getVar( Startn.data() );
 
  auto en = group.getVar( "EN" );
  if( en.isNull() )
-  throw( std::logic_error( "Ending Nodes not found" ) );
+  throw( std::logic_error( "MMCFBlock::deserialize: "
+                           "Ending Nodes not found" ) );
 
  Endn.resize( NArcs );
  en.getVar( Endn.data() );
  
  auto ut = group.getVar( "Utot" );
  if( ut.isNull() )
-  throw( std::logic_error( "Total capacities not found" ) );
+  throw( std::logic_error( "MMCFBlock::deserialize: "
+                           "Total capacities not found" ) );
 
  UTot.resize( NArcs );
  ut.getVar( UTot.data() );
