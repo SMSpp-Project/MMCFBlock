@@ -9,13 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- the arc formulation of `MMCFNetworkDesignBlock` (formulation 2), whose
-  sub-Block is the `MMCFBlock` with one `BinaryKnapsackBlock` per arc holding
-  the flows of the arc and its design variable, so that a
-  `LagrangianDualSolver` with `intRecursive` relaxing the flow conservation
-  constraints solves one knapsack per arc and gives the strong bound of the
-  problem; `MMCFBlock::set_knapsack_structure()` sets the structure of an
-  `MMCFBlock` from the code of the Block that holds it
+- the separable formulation of `MMCFNetworkDesignBlock` (`kSeparable`, the
+  int 2 of the Configuration of its static Variable): one `AbstractBlock`
+  per arc, with its flows, a copy z_j of y_j, the mutual capacity and the
+  forcing constraints, and one with the y, the flow conservation and copy
+  constraints being in the father, so that a `LagrangianDualSolver` that
+  relaxes them solves one small MILP per arc and one over the y
+
+- the budget of `MMCFNetworkDesignBlock`, at most K_A open arcs
+  (`set_budget()`, the dimension `Budget` of its netCDF group), in all its
+  formulations
+
+- the arc formulation of `MMCFNetworkDesignBlock` (`kArc`, the int 3 of
+  the Configuration of its static Variable), whose sub-Block is the
+  `MMCFBlock` with one `BinaryKnapsackBlock` per arc holding the flows of the
+  arc and its design variable, so that a `LagrangianDualSolver` with
+  `intRecursive` relaxing the flow conservation constraints solves one
+  knapsack per arc and gives the strong bound of the problem;
+  `MMCFBlock::set_knapsack_structure()` sets the structure of an `MMCFBlock`
+  from the code of the Block that holds it
 
 ### Changed
 
@@ -29,6 +41,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   next to them only where there are any, and the installed run-time path is
   the one of `smspp_install_rpath()`, with no test on the system or on the
   compiler [see `SMSppModule.cmake` of SMS++]; CMake 3.24 or later is needed
+
+### Fixed
+
+- the exceptions of `MMCFBlock` say the method that throws them, as
+  `MMCFBlock::load: can't open file <file>.nod`, in which the name of the
+  file was glued to the message
 
 ## [0.7.0] - 2026-11-16
 
