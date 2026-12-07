@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the value 2 of the `f_static_variables_Configuration` of the BlockConfig:
+  the flow formulation with each `MCFBlock` restricted [see
+  `MCFBlock::set_restricted()`], the mutual capacity constraint of an arc
+  having the coefficient 1 on the latent entity of each commodity in which
+  the arc is closed [see `get_latent_coefficients()`]
+
 - the separable formulation of `MMCFNetworkDesignBlock` (`kSeparable`, the
   int 2 of the Configuration of its static Variable): one `AbstractBlock`
   per arc, with its flows, a copy z_j of y_j, the mutual capacity and the

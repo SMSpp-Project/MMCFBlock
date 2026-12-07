@@ -267,7 +267,13 @@ class MMCFBlock : public Block
   *
   * - a SimpleConfiguration< int > with value 1: the knapsack formulation, in
   *   which get_NArcs() BinaryKnapsackBlock are constructed, one per arc, and
-  *   the flow constraints are handled in the father MMCFBlock.
+  *   the flow constraints are handled in the father MMCFBlock;
+  *
+  * - a SimpleConfiguration< int > with value 2: the flow formulation, with
+  *   each MCFBlock having the restricted formulation [see
+  *   MCFBlock::set_restricted()], i.e., a Variable only for the arcs that
+  *   some of its solutions have used, the others being latent [see
+  *   get_latent_coefficients()].
   *
   * A MMCF instance has no sub-Block of its own, the tree being entirely a
   * modelling choice, which is why this is the right place for it rather than
@@ -307,6 +313,21 @@ class MMCFBlock : public Block
   * is the MMCFBlock needs. */
 
  void generate_objective( Configuration * objc = nullptr ) override;
+
+/*--------------------------------------------------------------------------*/
+ /// the latent coefficients of a mutual capacity constraint
+ /** With the flow structure, a commodity whose MCFBlock has the restricted
+  * formulation [see MCFBlock::is_restricted()] has a latent entity for each
+  * closed arc, and the mutual capacity constraint \p cnst of arc j has on
+  * it, if j is closed in \p sub, the coefficient 1 of the flow Variable it
+  * would have; any other Constraint or sub-Block has none. When the arcs
+  * that the MCFBlock has opened while it was the son of another Block come
+  * back with it, their Variable are added to the mutual capacity
+  * constraints of their arcs [see MCFBlock::set_on_home()]. */
+
+ void get_latent_coefficients( const Constraint * cnst , const Block * sub ,
+          std::vector< std::pair< Index , double > > & coeffs ) const
+  override;
 
 /*--------------------------------------------------------------------------*/
  /// returns a Solution of the MMCFBlock
@@ -676,7 +697,7 @@ void chg_fixed_costs( int seed , double lambda )
   * if they are there; it is what both set_structure() and
   * generate_abstract_variables() do the work with. */
 
- void guts_of_set_structure( unsigned char knap );
+ void guts_of_set_structure( unsigned char knap , bool rflow = false );
 
 /*--------------------------------------------------------------------------*/
 
@@ -761,6 +782,12 @@ void chg_fixed_costs( int seed , double lambda )
  ///< the static strong forcing constrs
  
  int f_sense = Objective::eMin;
+
+ bool f_rflow = false;  ///< true if the MCFBlock are restricted
+
+ /// adds the Variable of the arcs opened in \p mcf to the mutual rows
+ void add_opened( MCFBlock * mcf ,
+                  std::vector< std::pair< Index , ColVariable * > > && op );
 
 /*--------------------------------------------------------------------------*/
 /*--------------------- PRIVATE PART OF THE CLASS --------------------------*/

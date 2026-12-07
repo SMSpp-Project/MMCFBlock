@@ -993,16 +993,20 @@ void MMCFBlock::set_structure( Configuration * strc )
   throw( std::invalid_argument( _prfx + "the structure of a MMCFBlock is a "
                                 "SimpleConfiguration< int >" ) );
 
- guts_of_set_structure( c->value() ? KnapsackRelaxation : 0 );
+ guts_of_set_structure( c->value() == 1 ? KnapsackRelaxation : 0 ,
+                        c->value() == 2 );
 
  }  // end( MMCFBlock::set_structure )
 
 /*--------------------------------------------------------------------------*/
 
-void MMCFBlock::guts_of_set_structure( unsigned char knap )
+void MMCFBlock::guts_of_set_structure( unsigned char knap , bool rflow )
 {
+ if( knap )
+  rflow = false;
+
  if( ! v_Block.empty() ) {   // there is a structure already
-  if( ( AR & KnapsackRelaxation ) == knap )
+  if( ( ( AR & KnapsackRelaxation ) == knap ) && ( f_rflow == rflow ) )
    return;                   // and it is the one being asked for
 
   if( AR & HasVar )
@@ -1016,6 +1020,7 @@ void MMCFBlock::guts_of_set_structure( unsigned char knap )
   }
 
  AR = ( AR & ( ~KnapsackRelaxation ) ) | knap;
+ f_rflow = rflow;
 
  // initialize the children - - - - - - - - - - - - - - - - - - - - - - - - -
 
@@ -1025,6 +1030,8 @@ void MMCFBlock::guts_of_set_structure( unsigned char knap )
   for( Index k = 0 ; k < NComm ; ++k ) {
    //!! TODO: if( PT[ k ] == kSPT ) do something more clever
    auto MCFb = new MCFBlock( this );
+   if( f_rflow )
+    MCFb->set_restricted();
    // Startn and Endn are passed in this order on purpose: load() takes the
    // ending nodes first, and the deficits here have the opposite sign of the
    // MCFBlock ones (positive at the origin, negative at the destination),
@@ -1268,6 +1275,31 @@ void MMCFBlock::generate_abstract_constraints( Configuration * stcc )
    for( Index j = 0 ; j < get_NArcs() ; ++j )
     coeffs[ j ][ k ] = std::make_pair(
       static_cast< MCFBlock * >( v_Block[ k ] )->i2p_x( j ) , double( 1 ) );
+
+  // a commodity with the restricted formulation has only its open arcs,
+  // the others being latent [see get_latent_coefficients()], and the ones
+  // it opens away from here are added when it comes back
+  bool restricted = false;
+  for( Index k = 0 ; k < get_NComm() ; ++k ) {
+   auto mcf = static_cast< MCFBlock * >( v_Block[ k ] );
+   if( ! mcf->is_restricted() )
+    continue;
+   restricted = true;
+   mcf->set_on_home( [ this ]( MCFBlock * b ,
+                std::vector< std::pair< Index , ColVariable * > > && op ) {
+    add_opened( b , std::move( op ) ); } );
+   }
+  if( restricted ) {
+   if( v_design && ( AR & slc ) )
+    throw( std::invalid_argument( "MMCFBlock::generate_abstract_constraints:"
+                         " no forcing constraints with the restricted "
+                         "formulation" ) );
+   for( auto & cj : coeffs )
+    cj.erase( std::remove_if( cj.begin() , cj.end() ,
+                              []( const auto & p ) {
+                               return( p.first == nullptr ); } ) ,
+              cj.end() );
+   }
 
   // generate the mutual capacity constraints  - - - - - - - - - - - - - - -
   // each constraint is an inequality, i.e., RHS = UTot[ j ]; with the design
@@ -2003,6 +2035,49 @@ FNumber MMCFBlock::get_design_capacity( Index k , Index j ) const
  return( std::min( { U[ k ][ j ] , get_design_capacity( j ) ,
 		     get_demand( k ) } ) );
  }
+
+/*--------------------------------------------------------------------------*/
+
+void MMCFBlock::get_latent_coefficients( const Constraint * cnst ,
+                                         const Block * sub ,
+             std::vector< std::pair< Index , double > > & coeffs ) const
+{
+ coeffs.clear();
+ if( MCs.empty() || ( AR & KnapsackRelaxation ) )
+  return;
+
+ auto mcf = dynamic_cast< const MCFBlock * >( sub );
+ if( ( ! mcf ) || ( ! mcf->is_restricted() ) )
+  return;
+
+ const auto r = dynamic_cast< const FRowConstraint * >( cnst );
+ if( ( ! r ) || ( r < MCs.data() ) || ( r >= MCs.data() + MCs.size() ) )
+  return;
+ Index j = r - MCs.data();
+ if( ( ! v_design ) && ( NCnst != NArcs ) && Active.size() )
+  j = Active[ j ];
+
+ if( ( j < mcf->get_NArcs() ) && ( ! mcf->i2p_x( j ) ) )
+  coeffs.emplace_back( j , double( 1 ) );
+
+ }  // end( MMCFBlock::get_latent_coefficients )
+
+/*--------------------------------------------------------------------------*/
+
+void MMCFBlock::add_opened( MCFBlock * mcf ,
+              std::vector< std::pair< Index , ColVariable * > > && op )
+{
+ const auto chnl = open_channel();
+ const auto par = make_par( eModBlck , chnl );
+ for( const auto & [ j , x ] : op )
+  if( auto row = get_mutual_constraint( j ) ) {
+   auto lf = static_cast< LinearFunction * >( row->get_function() );
+   if( lf->is_active( x ) >= lf->get_num_active_var() )
+    lf->add_variable( x , double( 1 ) , par );
+   }
+ close_channel( chnl );
+
+ }  // end( MMCFBlock::add_opened )
 
 /*--------------------------------------------------------------------------*/
 
