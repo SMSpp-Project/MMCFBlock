@@ -88,7 +88,10 @@ namespace SMSpp_di_unipi_it
  * - 2, "separable": the reformulation of Frangioni, Gendron and Gorgone
  *   (2024) with a copy z of the y, whose sub-Block are one AbstractBlock
  *   per arc j, with the flows x^k_j of the commodities that can use it, z_j,
- *   the mutual capacity constraint and the forcing ones, and one last
+ *   the mutual capacity constraint, the forcing ones and the bounds
+ *   \f$ x^k_j \leq \min\{ u^k_j , \bar{u}_j \} \f$ that these imply (so
+ *   that a relaxation keeping only the bounds of the Variable, as that of a
+ *   BoxSolver, is bounded), and one last
  *   AbstractBlock with the y, their fixed costs and the budget constraint
  *   (if any); the MMCFNetworkDesignBlock itself has the flow conservation
  *   constraints of each commodity and the copy constraints z_j = y_j, so

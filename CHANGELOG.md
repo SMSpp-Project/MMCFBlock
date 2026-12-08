@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- the bounds x^k_j <= min( u^k_j , ubar_j ) of the flows of each arc in the
+  separable formulation of `MMCFNetworkDesignBlock`, implied by its forcing
+  and mutual capacity constraints, so that a relaxation that only keeps the
+  bounds of the Variable (that of a `BoxSolver`) is bounded, and so are the
+  Lipschitz constants of the Lagrangian function of the arc
+
 - the separable formulation of `MMCFNetworkDesignBlock` (`kSeparable`, the
   int 2 of the Configuration of its static Variable): one `AbstractBlock`
   per arc, with its flows, a copy z_j of y_j, the mutual capacity and the

@@ -19,6 +19,7 @@
 #include "AbstractBlock.h"
 #include "BlockSolverConfig.h"
 #include "CDASolver.h"
+#include "OneVarConstraint.h"
 
 #include <algorithm>
 #include <cmath>
@@ -572,6 +573,19 @@ void MMCFNetworkDesignBlock::generate_separable_constraints( void )
    ( *frc )[ t ].set_function( new LinearFunction( std::move( p ) , 0 ) );
    }
   ab->add_static_constraint( *frc , "Forcing" );
+
+  // the bounds 0 <= x^k_j <= min( ubar^k_j , ubar_j ), implied by the two
+  // above since z_j <= 1, for a relaxation that only keeps the bounds of
+  // the Variable (e.g., that of a BoxSolver, which gives the Lipschitz
+  // constants of the Lagrangian function of the sub-Block)
+  auto bnd = new std::vector< BoxConstraint >( x.size() );
+  for( Index t = 0 ; t < x.size() ; ++t ) {
+   ( *bnd )[ t ].set_variable( & x[ t ] , eNoMod );
+   ( *bnd )[ t ].set_rhs( std::min(
+          double( f_mmcf->get_design_capacity( v_comm[ j ][ t ] , j ) ) ,
+          double( f_mmcf->get_design_capacity( j ) ) ) , eNoMod );
+   }
+  ab->add_static_constraint( *bnd , "Bound" );
   }
 
  // the budget, with the y
