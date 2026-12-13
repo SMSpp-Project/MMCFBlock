@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `MMCFMaxMinSolver`, the max-min fair rates of the pairs of an origin and
+  a destination of the commodities of an `MMCFBlock` (each with one origin
+  or one destination) by the exact sequence of Linear Programs (the linear
+  and the binary and linear algorithm of Danna, Mandal and Singh,
+  `intSearch`), all of them the same `Block` built once out of the slack
+  copy of the `MMCFBlock`, with no Variable of its own so that a
+  `LagrangianDualSolver` can decompose it, a pair being frozen by changing
+  the bound of its slack arc and the right-hand side of its row, and solved
+  by the `CDASolver` of the `BlockSolverConfig` of `strInnerBSC`, whose
+  result short of the required accuracy (`kLowPrecision`) is used only if
+  its bounds on the value are within `dblLevelTol`;
+  `tools/ncflow2nc4.py`, which converts the traffic engineering instances
+  of NCFlow to the netCDF format of `MMCFBlock`, a commodity per pair or
+  (`--by-origin`) per origin
+
 - the bounds x^k_j <= min( u^k_j , ubar_j ) of the flows of each arc in the
   separable formulation of `MMCFNetworkDesignBlock`, implied by its forcing
   and mutual capacity constraints, so that a relaxation that only keeps the

@@ -35,6 +35,20 @@ and construct the two most basic formulations, i.e.:
 Other formulations will perhaps follow. `MMCFBlock` is still in very early
 stages of the development.
 
+The module also has `MMCFMaxMinSolver`, which computes the max-min fair
+rates of the pairs of an origin and a destination of the commodities (each
+with one origin or one destination) by the exact sequence of Linear Programs
+of Danna, Mandal and Singh (INFOCOM 2012), linear or binary and linear,
+moving from one to the next by changes of bounds of the same `Block` and
+solving them with any `CDASolver` named by a `BlockSolverConfig`, e.g., a
+`:MILPSolver` or a `LagrangianDualSolver` that decomposes them by
+commodity (a step that this ends with `kLowPrecision` is used only if
+the bounds of the `CDASolver` on its value are within `dblLevelTol`);
+`tools/ncflow2nc4.py` converts the traffic engineering instances
+of NCFlow (Topology Zoo topologies and traffic matrices) to the netCDF
+format of `MMCFBlock`, with a commodity per pair or, with `--by-origin`,
+per origin, which gives the same rates with far fewer flow variables.
+
 
 ## Getting started
 

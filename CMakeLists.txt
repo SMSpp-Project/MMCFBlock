@@ -100,6 +100,7 @@ smspp_keep_module(${modName})
 # but should be added to anything that links to it.
 # Note: do not GLOB files here.
 target_sources(${modName} PRIVATE src/MMCFBlock.cpp
+                                  src/MMCFMaxMinSolver.cpp
                                   src/MMCFNetworkDesignBlock.cpp)
 
 # When using target_include_directories(), PUBLIC means that any targets
@@ -213,6 +214,7 @@ endif ()
 
 # Install the headers
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/include/MMCFBlock.h
+              ${CMAKE_CURRENT_SOURCE_DIR}/include/MMCFMaxMinSolver.h
               ${CMAKE_CURRENT_SOURCE_DIR}/include/MMCFNetworkDesignBlock.h
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/${modNamespace})
 
