@@ -132,12 +132,22 @@ namespace SMSpp_di_unipi_it
  * be larger than the error of its multipliers. R is built, and the inner
  * Solver attached to it, by the first compute() after the Block or the
  * BlockSolverConfig is set and after any Modification of the MMCFBlock.
+ * Unless intScratch is set, the same inner Solver solves all the Linear
+ * Programs, each one starting from the solution of the previous one.
  *
  * The parameters, besides intLogVerb (one line per Linear Program on the
  * log if positive, and one per frozen commodity if larger than 1), are
  *
  * - intSearch [0]: 0 for the linear algorithm, 1 for the binary and linear
  *   one;
+ *
+ * - intScratch [0]: if 1, each Linear Program is solved by an inner Solver
+ *   that has solved none before, made out of the BlockSolverConfig as the
+ *   first one and registered to R in place of the previous one, so that it
+ *   loads R as it is and starts with nothing of the previous solves (e.g.,
+ *   with no basis); the Linear Programs, hence the rates, are the same, and
+ *   only the work of the inner Solver changes (this is the reference
+ *   against which re-optimization is measured);
  *
  * - dblFreezeTol [1e-6]: a commodity is frozen if the absolute value of
  *   the dual of its row is larger than this; if none is, the one of
@@ -174,6 +184,7 @@ class MMCFMaxMinSolver : public Solver
  /// public enum for the int parameters of MMCFMaxMinSolver
  enum int_par_type_MMS {
   intSearch = intLastAlgPar ,  ///< 0 linear, 1 binary and linear
+  intScratch ,                 ///< a new inner Solver for each LP
   intLastMMSPar  ///< first allowed int parameter for derived classes
   };
 
@@ -320,7 +331,7 @@ class MMCFMaxMinSolver : public Solver
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
  [[nodiscard]] int get_dflt_int_par( idx_type par ) const override {
-  if( par == intSearch )
+  if( ( par == intSearch ) || ( par == intScratch ) )
    return( 0 );
   return( Solver::get_dflt_int_par( par ) );
   }
@@ -344,6 +355,8 @@ class MMCFMaxMinSolver : public Solver
  [[nodiscard]] int get_int_par( idx_type par ) const override {
   if( par == intSearch )
    return( f_search );
+  if( par == intScratch )
+   return( f_scratch );
   if( par == intLogVerb )
    return( f_verb );
   return( Solver::get_int_par( par ) );
@@ -370,6 +383,8 @@ class MMCFMaxMinSolver : public Solver
   const override {
   if( name == "intSearch" )
    return( intSearch );
+  if( name == "intScratch" )
+   return( intScratch );
   return( Solver::int_par_str2idx( name ) );
   }
 
@@ -394,8 +409,11 @@ class MMCFMaxMinSolver : public Solver
  [[nodiscard]] const std::string & int_par_idx2str( idx_type idx )
   const override {
   static const std::string par = "intSearch";
+  static const std::string scr = "intScratch";
   if( idx == intSearch )
    return( par );
+  if( idx == intScratch )
+   return( scr );
   return( Solver::int_par_idx2str( idx ) );
   }
 
@@ -433,6 +451,11 @@ class MMCFMaxMinSolver : public Solver
  bool build( void );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// makes a new inner Solver out of the BlockSolverConfig, registered to R
+
+ void new_inner( void );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// deletes R and the inner Solver, if any
 
  void drop( void );
@@ -446,6 +469,8 @@ class MMCFMaxMinSolver : public Solver
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// solves R, returning the status of the inner Solver
+ /** With intScratch, a new inner Solver replaces the previous one if the
+  * latter has already solved a Linear Program [see new_inner()]. */
 
  int solve( void );
 
@@ -465,6 +490,7 @@ class MMCFMaxMinSolver : public Solver
  BlockSolverConfig * f_bsc = nullptr;  ///< the inner BlockSolverConfig
 
  int f_search = 0;                 ///< intSearch
+ int f_scratch = 0;                ///< intScratch
  int f_verb = 0;                   ///< intLogVerb
  double f_tol = 1e-6;              ///< dblFreezeTol
  double f_lvl_tol = 1e-6;          ///< dblLevelTol
@@ -474,6 +500,8 @@ class MMCFMaxMinSolver : public Solver
  double f_dmax = 0;                ///< the largest demand
  MMCFBlock * f_S = nullptr;        ///< its sub-Block, the slack copy
  Solver * f_inner = nullptr;       ///< the inner Solver, registered to R
+ Index f_is = 0;                   ///< its position in the BlockSolverConfig
+ bool f_used = false;              ///< true if f_inner has solved an LP
  bool f_stale = true;              ///< true if R has to be built anew
 
  ColVariable * f_t = nullptr;      ///< the variable t of R

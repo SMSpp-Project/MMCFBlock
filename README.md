@@ -43,7 +43,9 @@ moving from one to the next by changes of bounds of the same `Block` and
 solving them with any `CDASolver` named by a `BlockSolverConfig`, e.g., a
 `:MILPSolver` or a `LagrangianDualSolver` that decomposes them by
 commodity (a step that this ends with `kLowPrecision` is used only if
-the bounds of the `CDASolver` on its value are within `dblLevelTol`);
+the bounds of the `CDASolver` on its value are within `dblLevelTol`, and
+`intScratch` has each Linear Program solved by a new `CDASolver`, from
+scratch, as the reference of the re-optimization);
 `tools/ncflow2nc4.py` converts the traffic engineering instances
 of NCFlow (Topology Zoo topologies and traffic matrices) to the netCDF
 format of `MMCFBlock`, with a commodity per pair or, with `--by-origin`,

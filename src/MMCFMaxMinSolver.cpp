@@ -81,6 +81,12 @@ void MMCFMaxMinSolver::set_par( idx_type par , int value )
                                   "must be 0 or 1" ) );
    f_search = value;
    break;
+  case( intScratch ):
+   if( ( value < 0 ) || ( value > 1 ) )
+    throw( std::invalid_argument( "MMCFMaxMinSolver::set_par: intScratch "
+                                  "must be 0 or 1" ) );
+   f_scratch = value;
+   break;
   case( intLogVerb ):
    f_verb = value;
    break;
@@ -326,18 +332,36 @@ bool MMCFMaxMinSolver::build( void )
  v_rhs = v_dem;
  v_cap = v_dem;
 
- // the inner Solver, after its ComputeConfig, which may create Solvers of
- // its own that the log is passed to
- f_inner = Solver::new_Solver( names[ is ] );
- if( ( is < cfgs.size() ) && cfgs[ is ] )
-  f_inner->set_ComputeConfig( cfgs[ is ] );
- f_R->register_Solver( f_inner );
- if( f_log )
-  f_inner->set_log( f_log );
+ f_is = is;
+ new_inner();
 
  return( true );
 
  }  // end( MMCFMaxMinSolver::build )
+
+/*--------------------------------------------------------------------------*/
+
+void MMCFMaxMinSolver::new_inner( void )
+{
+ // the new one is registered before the old one goes, so that R always has
+ // a Solver and keeps sending its Modification
+ const auto & names = f_bsc->get_SolverNames();
+ const auto & cfgs = f_bsc->get_SolverConfigs();
+ auto old = f_inner;
+
+ // the ComputeConfig may create Solvers of its own, that the log is passed
+ // to
+ f_inner = Solver::new_Solver( names[ f_is ] );
+ if( ( f_is < cfgs.size() ) && cfgs[ f_is ] )
+  f_inner->set_ComputeConfig( cfgs[ f_is ] );
+ f_R->register_Solver( f_inner );
+ if( f_log )
+  f_inner->set_log( f_log );
+ f_used = false;
+
+ if( old )
+  f_R->unregister_Solver( old , true );
+ }
 
 /*--------------------------------------------------------------------------*/
 
@@ -380,6 +404,10 @@ void MMCFMaxMinSolver::set_state( Index h , double rhs , double cap )
 
 int MMCFMaxMinSolver::solve( void )
 {
+ if( f_scratch && f_used )
+  new_inner();
+ f_used = true;
+
  const int st = f_inner->compute();
  ++f_nlp;
  f_iter += f_inner->get_elapsed_iterations();

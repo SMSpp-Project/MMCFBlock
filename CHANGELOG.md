@@ -19,7 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the bound of its slack arc and the right-hand side of its row, and solved
   by the `CDASolver` of the `BlockSolverConfig` of `strInnerBSC`, whose
   result short of the required accuracy (`kLowPrecision`) is used only if
-  its bounds on the value are within `dblLevelTol`;
+  its bounds on the value are within `dblLevelTol`, or, with `intScratch`,
+  by a new `CDASolver` for each Linear Program, which loads it as it is
+  and starts from scratch, as the reference against which the
+  re-optimization is measured;
   `tools/ncflow2nc4.py`, which converts the traffic engineering instances
   of NCFlow to the netCDF format of `MMCFBlock`, a commodity per pair or
   (`--by-origin`) per origin
