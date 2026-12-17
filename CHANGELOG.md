@@ -66,7 +66,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the one of `smspp_install_rpath()`, with no test on the system or on the
   compiler [see `SMSppModule.cmake` of SMS++]; CMake 3.24 or later is needed
 
+- the Doxygen of `MMCFBlock` gives the MMCF model and its flow and knapsack
+  structures in LaTeX, with their source, and says how the strong forcing
+  constraints are asked for (value 1 of the Configuration of
+  `generate_abstract_constraints()`) and what they are in each structure;
+  that of `MMCFMaxMinSolver` cites the algorithms of Danna, Mandal and
+  Singh, and that of `MMCFNetworkDesignBlock` gives the full reference of
+  its separable formulation
+
 ### Fixed
+
+- the Doxygen of `MMCFBlock` says that the knapsack structure has one
+  `BinaryKnapsackBlock` per arc, not per commodity, and that its flows are
+  scaled by the individual capacities u^k_ij, not by the mutual ones
 
 - the exceptions of `MMCFBlock` say the method that throws them, as
   `MMCFBlock::load: can't open file <file>.nod`, in which the name of the

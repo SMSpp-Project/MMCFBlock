@@ -67,8 +67,10 @@ namespace SMSpp_di_unipi_it
  * (the flow it sends from the former to the latter) so that the vector of
  * the rates, sorted increasingly, is lexicographically maximal among those
  * of the feasible multicommodity flows; this vector is unique. It is
- * computed by the exact algorithm that solves the sequence of Linear
- * Programs
+ * computed by the exact algorithm of Danna, Mandal and Singh (2012), "A
+ * practical algorithm for balancing the max-min fairness and throughput
+ * objectives in traffic engineering", Proceedings of IEEE INFOCOM 2012,
+ * 846-854, that solves the sequence of Linear Programs
  *
  * \f[
  *  (P_i) \quad \max \Big\{ \, t \;:\; t \leq X_k \;\; k \in U \;,\;
@@ -91,9 +93,10 @@ namespace SMSpp_di_unipi_it
  * found by exponential and then binary search, each probe being the
  * feasibility problem with \f$ t \geq d \f$ and the commodities of U with
  * \f$ D_k < d \f$ given \f$ D_k \f$, and the commodities of U with \f$ D_k
- * \leq d \f$ are frozen at \f$ D_k \f$ (the "binary and linear" algorithm,
- * whose number of Linear Programs grows with the number of saturated arcs
- * and only logarithmically with that of the commodities).
+ * \leq d \f$ are frozen at \f$ D_k \f$ (the "binary and linear" algorithm
+ * of the same paper, whose number of Linear Programs grows with the number
+ * of saturated arcs and only logarithmically with that of the
+ * commodities).
  *
  * A commodity of the MMCFBlock may have one origin and several
  * destinations, or the converse (and not several of both), each pair

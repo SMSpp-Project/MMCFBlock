@@ -1235,8 +1235,7 @@ void MMCFBlock::generate_abstract_constraints( Configuration * stcc )
  if( AR & HasMutual )
   return;
   
- // if upper bounds are not there and the Configuration says so, the
- // LB0Constraint are not constructed
+ // a Configuration of value 1 asks for the strong forcing constraints
  unsigned char sl = 0;
  auto c = dynamic_cast< SimpleConfiguration< int > * >( stcc );
  if( ( ! c ) && f_BlockConfig &&
