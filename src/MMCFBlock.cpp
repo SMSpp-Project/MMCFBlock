@@ -2026,52 +2026,59 @@ FRowConstraint * MMCFBlock::get_mutual_constraint( Index j )
 
 MMCFBlock * MMCFBlock::get_slack_copy( double scale ) const
 {
- // the slack arcs: for each commodity, one per origin and destination
- struct Slack { Index k , o , d; FNumber u; };
- std::vector< Slack > sl;
- for( Index k = 0 ; k < get_NComm() ; ++k )
-  for( Index o = 0 ; o < get_NNodes() ; ++o )
-   if( B[ k ][ o ] > 0 )      // an origin (MMCFBlock convention)
-    for( Index d = 0 ; d < get_NNodes() ; ++d )
-     if( B[ k ][ d ] < 0 )    // a destination
-      sl.push_back( { k , o , d , std::min( B[ k ][ o ] , - B[ k ][ d ] ) } );
+ // the hub z = n and its 2 n arcs: v -> z is m + v, z -> v is m + n + v
+ const Index n = NNodes;
+ const Index m = NArcs;
 
  auto cp = new MMCFBlock();
  cp->f_sense = f_sense;
  cp->NXtrV = cp->NXtrC = 0;
- cp->NNodes = NNodes;
+ cp->NNodes = n + 1;
  cp->NComm = NComm;
- cp->NArcs = NArcs + sl.size();
+ cp->NArcs = m + 2 * n;
 
  cp->Startn = Startn;
  cp->Endn = Endn;
+ for( Index v = 0 ; v < n ; ++v ) {  // node names start from 1
+  cp->Startn.push_back( v + 1 );
+  cp->Endn.push_back( n + 1 );
+  }
+ for( Index v = 0 ; v < n ; ++v ) {
+  cp->Startn.push_back( n + 1 );
+  cp->Endn.push_back( v + 1 );
+  }
  cp->UTot = UTot;
+ cp->UTot.resize( cp->NArcs , Inf< FNumber >() );
  cp->F = F;
  cp->F.resize( cp->NArcs , 0 );
  cp->B = B;
+ for( auto & bk : cp->B )
+  bk.resize( n + 1 , 0 );
  cp->C.resize( NComm );
  cp->U.resize( NComm );
  for( Index k = 0 ; k < NComm ; ++k ) {
   cp->C[ k ] = C[ k ];
   cp->C[ k ].resize( cp->NArcs , Inf< CNumber >() );
   cp->U[ k ].resize( cp->NArcs , 0 );
-  for( Index j = 0 ; j < NArcs ; ++j )
+  for( Index j = 0 ; j < m ; ++j )
    cp->U[ k ][ j ] = get_design_capacity( k , j );
-  }
 
- // the cost of the slack arcs of k: scale times n - 1 times its largest cost
- for( Index h = 0 ; h < sl.size() ; ++h ) {
-  const auto & s = sl[ h ];
+  // v -> z open to k at its origins, z -> v at its destinations, the
+  // latter costing scale times n - 1 times the largest cost of k
   CNumber cmax = 1;
-  for( Index j = 0 ; j < NArcs ; ++j )
-   if( C[ s.k ][ j ] < Inf< CNumber >() )
-    cmax = std::max( cmax , CNumber( std::abs( C[ s.k ][ j ] ) ) );
-  const Index a = NArcs + h;
-  cp->Startn.push_back( s.o + 1 );  // node names start from 1
-  cp->Endn.push_back( s.d + 1 );
-  cp->UTot.push_back( Inf< FNumber >() );
-  cp->C[ s.k ][ a ] = scale * ( NNodes - 1 ) * cmax;
-  cp->U[ s.k ][ a ] = s.u;
+  for( Index j = 0 ; j < m ; ++j )
+   if( C[ k ][ j ] < Inf< CNumber >() )
+    cmax = std::max( cmax , CNumber( std::abs( C[ k ][ j ] ) ) );
+  for( Index v = 0 ; v < n ; ++v )
+   if( B[ k ][ v ] > 0 ) {       // an origin (MMCFBlock convention)
+    cp->C[ k ][ m + v ] = 0;
+    cp->U[ k ][ m + v ] = B[ k ][ v ];
+    }
+   else
+    if( B[ k ][ v ] < 0 ) {      // a destination
+     cp->C[ k ][ m + n + v ] = scale * ( n - 1 ) * cmax;
+     cp->U[ k ][ m + n + v ] = - B[ k ][ v ];
+     }
   }
 
  // the arcs with a mutual capacity constraint: the original ones with a

@@ -276,21 +276,32 @@ bool MMCFMaxMinSolver::build( void )
  f_S->generate_abstract_constraints();
  f_S->generate_objective();
 
- // the rows: one per slack arc, i.e., per pair of an origin and a
- // destination of a commodity, the only one that can use it (finite cost),
- // its demand being the capacity of the arc
- const auto & CS = f_S->get_C();
+ // the rows: one per pair of an origin o and a destination d of a
+ // commodity k, in this order, its slack being the flow of k on the hub arc
+ // z -> d if k has one origin, on o -> z otherwise [see
+ // MMCFBlock::get_slack_copy()], its demand the smaller of the deficits
+ const Index m = mb->get_NArcs();
+ const auto & US = f_S->get_U();
  v_comm.clear();
  v_slack.clear();
  v_dem.clear();
- for( Index j = mb->get_NArcs() ; j < f_S->get_NArcs() ; ++j )
-  for( Index k = 0 ; k < f_S->get_NComm() ; ++k )
-   if( CS[ k ][ j ] < Inf< CNumber >() ) {
-    v_comm.push_back( k );
-    v_slack.push_back( j );
-    v_dem.push_back( f_S->get_U()[ k ][ j ] );
-    break;
-    }
+ v_cap.clear();
+ for( Index k = 0 ; k < mb->get_NComm() ; ++k ) {
+  Index no = 0;
+  for( Index i = 0 ; i < nn ; ++i )
+   if( B[ k ][ i ] > 0 )
+    ++no;
+  for( Index o = 0 ; o < nn ; ++o )
+   if( B[ k ][ o ] > 0 )
+    for( Index d = 0 ; d < nn ; ++d )
+     if( B[ k ][ d ] < 0 ) {
+      const Index j = ( no == 1 ) ? m + nn + d : m + o;
+      v_comm.push_back( k );
+      v_slack.push_back( j );
+      v_dem.push_back( std::min( B[ k ][ o ] , - B[ k ][ d ] ) );
+      v_cap.push_back( US[ k ][ j ] );
+      }
+  }
 
  // t, in T
  auto tv = new std::vector< ColVariable >( 1 );
@@ -330,7 +341,6 @@ bool MMCFMaxMinSolver::build( void )
  f_T->set_objective( & f_obj , eNoMod );
 
  v_rhs = v_dem;
- v_cap = v_dem;
 
  f_is = is;
  new_inner();

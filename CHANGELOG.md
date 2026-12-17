@@ -55,6 +55,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `MMCFBlock::get_slack_copy()` adds a hub node z and the arcs v -> z,
+  open to the commodities of which v is an origin, and z -> v, open to
+  those of which v is a destination, in place of one arc per pair of an
+  origin and a destination of each commodity: the copy has 2 K n slack
+  flow variables rather than K P (n nodes, K commodities, P pairs), the
+  projection on the original arcs being the same, so that the Linear
+  Programs of `MMCFMaxMinSolver` (which freezes a pair on its hub arc) and
+  the Benders subproblem of `MMCFNetworkDesignBlock` are the same with far
+  fewer columns, e.g., 25901 rather than 414697 on Uninett2010 of NCFlow
+
 - the makefiles give the shared library of the module by default, a DLL on
   Windows, as CMake does, and its objects with `SMSppSTATIC` [see
   `lib/makefile-shared` of SMS++]

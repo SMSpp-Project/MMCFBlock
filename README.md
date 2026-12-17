@@ -39,7 +39,8 @@ The module also has `MMCFMaxMinSolver`, which computes the max-min fair
 rates of the pairs of an origin and a destination of the commodities (each
 with one origin or one destination) by the exact sequence of Linear Programs
 of Danna, Mandal and Singh (INFOCOM 2012), linear or binary and linear,
-moving from one to the next by changes of bounds of the same `Block` and
+moving from one to the next by changes of bounds of the same `Block` (a
+copy of the `MMCFBlock` whose unserved demand flows through a hub node) and
 solving them with any `CDASolver` named by a `BlockSolverConfig`, e.g., a
 `:MILPSolver` or a `LagrangianDualSolver` that decomposes them by
 commodity (a step that this ends with `kLowPrecision` is used only if

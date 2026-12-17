@@ -109,10 +109,12 @@ namespace SMSpp_di_unipi_it
  * All the Linear Programs are the same Block, built once out of the
  * MMCFBlock and owned by the MMCFMaxMinSolver: an AbstractBlock R with no
  * Variable and no Objective of its own, whose sub-Block are an AbstractBlock
- * T and the copy S of the MMCFBlock with a slack arc per pair [see
- * MMCFBlock::get_slack_copy()], whose flow \f$ s_k \f$ is the demand that k
- * does not send, so that \f$ X_k = D_k - s_k \f$, and whose costs are all
- * zero. T has the variable t, its bounds \f$ d \leq t \leq \max_k D_k \f$
+ * T and the copy S of the MMCFBlock with slack arcs through a hub node z
+ * [see MMCFBlock::get_slack_copy()], whose costs are all zero. The slack
+ * arc of a pair k of an origin o and a destination d is z -> d if its
+ * commodity has one origin and o -> z otherwise, its flow \f$ s_k \f$
+ * being the demand that k does not send, so that \f$ X_k = D_k - s_k \f$.
+ * T has the variable t, its bounds \f$ d \leq t \leq \max_k D_k \f$
  * (group "Bound"; d is 0 save in the probes) and the Objective \f$ \min -t
  * \f$; R has the rows \f$ s_k + t \leq D_k \f$ (group "Rate"), which link
  * T and S. Freezing k at \f$ r \f$ makes the right-hand side of its row
@@ -287,7 +289,7 @@ class MMCFMaxMinSolver : public Solver
  /// returns the max-min fair rate of each pair
  /** The rates of the pairs of an origin and a destination, those of the
   * commodities in their order and, within one, by origin and then by
-  * destination (as the slack arcs of MMCFBlock::get_slack_copy()). */
+  * destination. */
 
  [[nodiscard]] const Vec_double & get_rates( void ) const {
   return( v_rate );

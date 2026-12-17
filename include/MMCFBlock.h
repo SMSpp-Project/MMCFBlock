@@ -622,21 +622,28 @@ class MMCFBlock : public Block
  [[nodiscard]] FNumber get_design_capacity( Index k , Index j ) const;
 
 /*--------------------------------------------------------------------------*/
- /// a copy of the instance with a slack arc per origin and destination
- /** Returns a new MMCFBlock with the same data, plus, for each commodity k
-  * and each pair of an origin o (a node with positive deficit in the
-  * MMCFBlock convention) and a destination d of k, a "slack" arc from o to
-  * d which only k can use, with capacity the smaller of the two deficits
-  * and cost \p scale times the cost of the costliest simple path of k
-  * (n - 1 times its largest arc cost), and no mutual capacity constraint.
-  * Hence, the copy has a feasible flow whatever capacities its other arcs
-  * are given, and the slack arcs are only used if the original arcs cannot
-  * carry the demand. The infinite individual capacities of the original arcs
-  * are replaced by the smaller of the demand and UTot_j, which no feasible
-  * flow exceeds, so that all the capacities of the copy are finite. The
-  * mutual capacity constraints of the copy are those of the original arcs
-  * with finite UTot_j (all of them for the Canad instances), the slack arcs
-  * being the first ones after them. The copy has no father, no design
+ /// a copy of the instance with slack arcs through a hub node
+ /** Returns a new MMCFBlock with the same data, plus a "hub" node z (the
+  * n + 1-th) and the 2 n slack arcs v -> z (arc m + v) and z -> v (arc m +
+  * n + v) for each node v, with no mutual capacity constraint. Arc v -> z
+  * is open only to the commodities k of which v is an origin (a node with
+  * positive deficit in the MMCFBlock convention), with capacity the deficit
+  * \f$ b^k_v \f$ and cost 0, arc z -> v only to those of which v is a
+  * destination, with capacity \f$ -b^k_v \f$ and cost \p scale times the
+  * cost of the costliest simple path of k (n - 1 times its largest arc
+  * cost); for the other commodities they are closed. Hence, the copy has a
+  * feasible flow whatever capacities its other arcs are given, and the
+  * slack arcs are only used if the original arcs cannot carry the demand.
+  * If k has one origin o, the flow of k on z -> d is the demand of the pair
+  * (o, d) that the original arcs do not carry, and if k has one destination
+  * d, that on o -> z: the projection on the original arcs is the same as
+  * with one slack arc o -> d per pair, which would make the copy have K P
+  * more arcs rather than 2 K n, P being the number of pairs. The infinite
+  * individual capacities of the original arcs are replaced by the smaller
+  * of the demand and UTot_j, which no feasible flow exceeds, so that all
+  * the capacities of the copy are finite. The mutual capacity constraints
+  * of the copy are those of the original arcs with finite UTot_j (all of
+  * them for the Canad instances). The copy has no father, no design
   * Variable and no abstract representation; the caller owns it. */
 
  [[nodiscard]] MMCFBlock * get_slack_copy( double scale ) const;
