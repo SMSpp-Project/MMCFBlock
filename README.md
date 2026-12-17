@@ -46,7 +46,9 @@ solving them with any `CDASolver` named by a `BlockSolverConfig`, e.g., a
 commodity (a step that this ends with `kLowPrecision` is used only if
 the bounds of the `CDASolver` on its value are within `dblLevelTol`, and
 `intScratch` has each Linear Program solved by a new `CDASolver`, from
-scratch, as the reference of the re-optimization);
+scratch, as the reference of the re-optimization), or, with `intSearch` 2,
+by the Newton method on the Lagrangian dual of the capacities of the copy
+alone, whose components are uncapacitated min-cost flow problems;
 `tools/ncflow2nc4.py` converts the traffic engineering instances
 of NCFlow (Topology Zoo topologies and traffic matrices) to the netCDF
 format of `MMCFBlock`, with a commodity per pair or, with `--by-origin`,

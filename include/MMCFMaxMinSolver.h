@@ -140,11 +140,97 @@ namespace SMSpp_di_unipi_it
  * Unless intScratch is set, the same inner Solver solves all the Linear
  * Programs, each one starting from the solution of the previous one.
  *
- * The parameters, besides intLogVerb (one line per Linear Program on the
- * log if positive, and one per frozen commodity if larger than 1), are
+ * With intSearch == 2 the levels are computed by Lagrangian duality on the
+ * capacities alone, along the lines of the max concurrent flow (Shahrokhi
+ * and Matula (1990), "The maximum concurrent flow problem", Journal of the
+ * ACM 37(2), 318-334). For a level t, the vector \f$ r(t) \f$ gives
+ * \f$ r_k(t) = \min\{ t , D_k \} \f$ to the commodities of U and their
+ * frozen rate \f$ \bar{s}_k \f$ to the others, and
+ *
+ * \f[
+ *  V(t) = \min \Big\{ \, \sum_k v_k \;:\; \mbox{each pair } k
+ *    \mbox{ sends } r_k(t) - v_k \,,\; v_k \geq 0 \,,\;
+ *    \mbox{capacities} \, \Big\}
+ * \f]
+ *
+ * is the demand that cannot be sent, so that the level is
+ * \f$ t^* = \max\{ t : V(t) = 0 \} \f$, which is \f$ t_i \f$ if no
+ * commodity of U has \f$ D_k < t_i \f$ and otherwise also does the search
+ * of intSearch == 1. V(t) is the slack copy S alone, its slack arcs costing
+ * 1, the other arcs 0, the arcs of the hub and those whose individual
+ * capacity is not below the mutual one uncapacitated, and the deficits of
+ * each MCFBlock giving \f$ r(t) \f$; the inner Solver is registered to S,
+ * and with a LagrangianDualSolver that relaxes the mutual capacity
+ * constraints its components are the MCFBlock of S, uncapacitated min-cost
+ * flow problems. For any multipliers \f$ \mu \geq 0 \f$ of the
+ * capacities \f$ \kappa \f$, with the potentials of the MCFBlock
+ * giving \f$ w_k \leq \min\{ 1 , \delta_k(\mu) \} \f$, \f$
+ * \delta_k(\mu) \f$ the distance between the origin and the destination
+ * of k with lengths \f$ \mu \f$ on the arcs open to its commodity,
+ *
+ * \f[
+ *  \ell_\mu(t) = \sum_k r_k(t) w_k - \kappa^\top \mu \leq V(t)
+ * \f]
+ *
+ * is nondecreasing in t, hence its root \f$ t^+(\mu) \f$ is an upper
+ * bound on \f$ t^* \f$. Each level is found by the Newton (Dinkelbach)
+ * method from the right: starting from the root of the multipliers of the
+ * previous level, or from the largest demand of U, the inner Solver gives
+ * the multipliers at \f$ t_j \f$ and \f$ t_{j+1} = t^+(\mu_j) \f$,
+ * which ends in finitely many steps if the multipliers are optimal (W.
+ * Dinkelbach (1967), "On nonlinear fractional programming", Management
+ * Science 13(7), 492-498). The lower bound comes from the primal solution
+ * of the inner Solver (the convex combination of the flows of the
+ * components, for a LagrangianDualSolver): its flows on the original
+ * arcs, divided by the largest ratio \f$ \rho \geq 1 \f$ between the
+ * load of an arc and its capacity, send to each pair \f$ (r_k - v_k) /
+ * \rho \f$, which gives \f$ t_{lo} \f$ if the frozen commodities lose at
+ * most dblLevelTol of their rate. The level is \f$ t_{lo} \f$, once
+ * \f$ \Delta = t_{hi} - t_{lo} \leq \f$ dblLevelTol \f$ \max\{ 1 ,
+ * t_{lo} \} \f$; the commodities of U with \f$ D_k \leq t_{lo} \f$ are
+ * frozen at their demand, and, with the multipliers of \f$ t_{hi} \f$,
+ * \f$ U' \f$ the others and F the frozen ones,
+ *
+ * \f[
+ *  \sigma_k \leq t_{lo} + \frac{ \kappa^\top \mu - \sum_{h \in F}
+ *   \bar{s}_h w_h - t_{lo} \sum_{h \in U'} w_h }{ w_k }
+ * \f]
+ *
+ * for each k of \f$ U' \f$ and every routable \f$ \sigma \f$ that
+ * gives at least \f$ t_{lo} \f$ to \f$ U' \f$, hence also for the max-min
+ * fair rates: k is frozen at \f$ t_{lo} \f$ if this is at most dblFreezeTol
+ * \f$ \max\{ 1 , t_{lo} \} \f$ above it (the numerator taken at least
+ * \f$ 10^{-12} \max\{ 1 , \kappa^\top \mu \} \f$, so that a \f$ w_k
+ * \f$ of the order of the rounding freezes nothing), and compute() fails if
+ * no commodity is frozen. With \f$ \Delta = 0 \f$ the test is
+ * essentially \f$ w_k > 0 \f$, i.e., every path of k has an arc of positive
+ * price, the rule of Nace,
+ * Doan, Klopfenstein and Bashllari (2008), "Max-min fairness in
+ * multi-commodity flows", Computers & Operations Research 35(2), 557-573,
+ * which is the water-filling of Radunovic and Le Boudec (2007), "A unified
+ * framework for max-min and min-max fairness with applications", IEEE/ACM
+ * Transactions on Networking 15(5), 1073-1083, if the multipliers have
+ * maximal support; when they do not, a later level has the same value and
+ * freezes the others, its Newton method starting from the largest demand
+ * of U. The multipliers are the absolute values of the duals of the mutual
+ * capacity constraints of S, and the potentials those of the flow
+ * conservation constraints of its MCFBlock, so that the inner Solver has to
+ * give both at the same point (with a BundleSolver, intFrcLstSS 1); a step
+ * that ends with kLowPrecision (as a bundle method near
+ * \f$ t^* \f$, where \f$ V(t) = 0 \f$ leaves no relative accuracy) is
+ * used as well, since any multipliers give a valid upper bound and any
+ * primal solution, scaled, a valid lower one. A value of \f$ \ell \f$
+ * counts as positive only above \f$ 10^{-9} \f$ times the size of its
+ * terms, a root below the previous level by more than dblLevelTol is
+ * ignored, and a root of the multipliers of the previous level is not used
+ * as a start if it is not above that level by more than dblLevelTol.
+ *
+ * The parameters, besides intLogVerb (one line per Linear Program, or per
+ * Newton step, on the log if positive, and one per frozen commodity if
+ * larger than 1), are
  *
  * - intSearch [0]: 0 for the linear algorithm, 1 for the binary and linear
- *   one;
+ *   one, 2 for the Newton method on the Lagrangian dual of the capacities;
  *
  * - intScratch [0]: if 1, each Linear Program is solved by an inner Solver
  *   that has solved none before, made out of the BlockSolverConfig as the
@@ -156,7 +242,9 @@ namespace SMSpp_di_unipi_it
  *
  * - dblFreezeTol [1e-6]: a commodity is frozen if the absolute value of
  *   the dual of its row is larger than this; if none is, the one of
- *   largest absolute value is;
+ *   largest absolute value is; with intSearch == 2, the largest error on
+ *   the rate of a frozen commodity, relative to \f$ \max\{ 1 , t_{lo}
+ *   \} \f$;
  *
  * - dblLevelTol [1e-6]: a step whose inner Solver returns kLowPrecision is
  *   used only if the bounds it gives on the optimal value \f$ v \f$ of the
@@ -164,17 +252,23 @@ namespace SMSpp_di_unipi_it
  *   and get_ub()), are both finite and
  *   \f$ \bar{v} - \underline{v} \leq \varepsilon \max\{ 1 ,
  *   |\underline{v}| \} \f$, with \f$ \varepsilon \f$ this; otherwise
- *   compute() fails;
+ *   compute() fails; with intSearch == 2, the largest \f$ \Delta \f$ of
+ *   a level relative to \f$ \max\{ 1 , t_{lo} \} \f$, compute() failing
+ *   if a Newton step does not decrease \f$ t_{hi} \f$ before, and the
+ *   largest loss of the frozen commodities in the primal solution that
+ *   gives \f$ t_{lo} \f$;
  *
  * - strInnerBSC [""]: the filename of the BlockSolverConfig of the inner
  *   Solver.
  *
  * After compute() the rates are given by get_rates(), the value of each
- * linear step by get_levels(), the number of Linear Programs solved by
- * get_num_LP(), the iterations of the inner Solver by
- * get_elapsed_iterations(), and get_var_solution() writes the flows of the
- * last feasible Linear Program, which are max-min fair, into the Variable
- * of the MMCFBlock (if it has them). */
+ * linear step (level) by get_levels(), the number of compute() of the
+ * inner Solver (Linear Programs, or Newton steps) by get_num_LP(), the
+ * iterations of the inner Solver by get_elapsed_iterations(), and
+ * get_var_solution() writes the flows of the last feasible Linear Program,
+ * which are max-min fair, into the Variable of the MMCFBlock (if it has
+ * them); with intSearch == 2, those of the last primal solution, divided by
+ * its \f$ \rho \f$, so that they are within the capacities. */
 
 class MMCFMaxMinSolver : public Solver
 {
@@ -188,14 +282,14 @@ class MMCFMaxMinSolver : public Solver
 
  /// public enum for the int parameters of MMCFMaxMinSolver
  enum int_par_type_MMS {
-  intSearch = intLastAlgPar ,  ///< 0 linear, 1 binary and linear
+  intSearch = intLastAlgPar ,  ///< 0 linear, 1 binary, 2 Newton
   intScratch ,                 ///< a new inner Solver for each LP
   intLastMMSPar  ///< first allowed int parameter for derived classes
   };
 
  /// public enum for the double parameters of MMCFMaxMinSolver
  enum dbl_par_type_MMS {
-  dblFreezeTol = dblLastAlgPar ,  ///< threshold on the dual of a row
+  dblFreezeTol = dblLastAlgPar ,  ///< threshold of a freeze
   dblLevelTol ,                   ///< certified gap of a kLowPrecision step
   dblLastMMSPar  ///< first allowed double parameter for derived classes
   };
@@ -489,6 +583,60 @@ class MMCFMaxMinSolver : public Solver
 
  bool linear_step( void );
 
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// sets the deficits of the MCFBlock of S to r( t ) (intSearch == 2)
+ /** A Modification is issued only for the MCFBlock whose deficits change. */
+
+ void set_deficits( double t );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// reads the multipliers and the potentials of S into f_kmu and v_w
+ /** f_kmu is \f$ \kappa^\top \mu \f$ and v_w[ h ] is the difference of
+  * the potentials of the origin and of the destination of h in the
+  * MCFBlock of its commodity, between 0 and 1, which is at most
+  * \f$ \min\{ 1 , \delta_h(\mu) \} \f$. */
+
+ void read_prices( void );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// the root \f$ t^+ \f$ of \f$ \ell \f$ for \p w and \p kmu
+ /** Returns Inf if \f$ \ell \leq 0 \f$ up to the largest demand of U. */
+
+ double root( const Vec_double & w , double kmu ) const;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// the value above which \f$ \ell \f$ counts as positive
+ /** \f$ 10^{-9} \max\{ 1 , \kappa^\top \mu + \sum_k r_k(D) w_k \}
+  * \f$, the size of the terms of \f$ \ell \f$ up to the largest demand
+  * D, so that the rounding of the potentials certifies no level. */
+
+ double ell_eps( const Vec_double & w , double kmu ) const;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// true if a commodity has been frozen since \p nfree were free
+ /** Otherwise the level would be the same forever, and this is logged. */
+
+ bool nfree_check( Index nfree ) const;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// \f$ \ell( t ) \f$ for \p w and \p kmu
+
+ double ell( double t , const Vec_double & w , double kmu ) const;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// the level that the primal solution of S at r( t ) certifies
+ /** The flows of S are divided by \f$ \rho \f$ (saved in f_rho); -Inf
+  * is returned if a frozen commodity loses more than dblLevelTol of its
+  * rate, otherwise the largest \f$ \tau \leq t \f$ such that each pair
+  * k of U gets at least \f$ \min\{ \tau , D_k \} \f$. */
+
+ double primal_lo( double t );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// a level of intSearch == 2, returning false on failure
+
+ bool newton_level( void );
+
 /*--------------------------- PROTECTED FIELDS -----------------------------*/
 
  std::string f_bsc_name;           ///< filename of the BlockSolverConfig
@@ -500,11 +648,11 @@ class MMCFMaxMinSolver : public Solver
  double f_tol = 1e-6;              ///< dblFreezeTol
  double f_lvl_tol = 1e-6;          ///< dblLevelTol
 
- AbstractBlock * f_R = nullptr;    ///< the Block of the Linear Programs
+ AbstractBlock * f_R = nullptr;    ///< the Block of the LP (intSearch < 2)
  AbstractBlock * f_T = nullptr;    ///< the sub-Block of R with t
  double f_dmax = 0;                ///< the largest demand
  MMCFBlock * f_S = nullptr;        ///< its sub-Block, the slack copy
- Solver * f_inner = nullptr;       ///< the inner Solver, registered to R
+ Solver * f_inner = nullptr;       ///< the inner Solver, of R or of S
  Index f_is = 0;                   ///< its position in the BlockSolverConfig
  bool f_used = false;              ///< true if f_inner has solved an LP
  bool f_stale = true;              ///< true if R has to be built anew
@@ -520,6 +668,18 @@ class MMCFMaxMinSolver : public Solver
  Vec_double v_rhs;   ///< the current right-hand side of each row
  Vec_double v_cap;   ///< the current capacity of each slack arc
  std::vector< bool > v_free;  ///< true for the rows of U
+
+ std::vector< Index > v_org;  ///< the origin of each row
+ std::vector< Index > v_dst;  ///< the destination of each row
+ std::vector< Index > v_ord;  ///< the rows by increasing demand
+ double f_sgn = 1;   ///< the sign of the deficit of an origin in S
+ Vec_double v_w;     ///< the prices of the rows at the last Newton step
+ Vec_double v_wb;    ///< those of the multipliers of t_hi
+ double f_kmu = 0;   ///< kappa^T mu at the last Newton step
+ double f_kmub = 0;  ///< that of the multipliers of t_hi
+ bool f_best = false;  ///< true if v_wb and f_kmub are there
+ double f_tlo = 0;   ///< the lower bound of the level
+ double f_rho = 1;   ///< the divisor of the last primal solution
 
  Vec_double v_rate;  ///< the rate of each row (pair)
  Vec_double v_level; ///< the value of each linear step

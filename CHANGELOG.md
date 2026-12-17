@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `intSearch` 2 of `MMCFMaxMinSolver`: each level by the Newton
+  (Dinkelbach) method on the demand that the slack copy alone cannot send,
+  whose Lagrangian dual of the mutual capacities gives, for any
+  multipliers, an upper bound on the level (that of the max concurrent
+  flow) and, with the primal solution scaled within the capacities, a lower
+  one; the inner `Solver` is registered to the slack copy, e.g., a
+  `LagrangianDualSolver` whose components are the uncapacitated min-cost
+  flow problems of the commodities, the distances being the potentials of
+  its components, and a pair is frozen
+  when the bound that the multipliers give on its rate is within
+  `dblFreezeTol` of the level (the rule of Nace et al. if the level is
+  exact)
+
 - `MMCFMaxMinSolver`, the max-min fair rates of the pairs of an origin and
   a destination of the commodities of an `MMCFBlock` (each with one origin
   or one destination) by the exact sequence of Linear Programs (the linear
