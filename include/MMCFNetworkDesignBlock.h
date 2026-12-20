@@ -327,7 +327,8 @@ class MMCFNetworkDesignBlock : public Block
   * adds the cut if its relative violation at the current (y, v) is more
   * than \p eps_rel times max( | v | , 1 ); a negative \p eps_rel adds it
   * anyway. Returns true if the cut has been added, false if not, or if the
-  * Solver of the copy did not end with a solution. */
+  * Solver of the copy did not end with a solution or has no dual solution
+  * [see CDASolver::has_dual_solution()]. */
 
  bool separate_Benders_cut( double eps_rel = 1e-6 );
 

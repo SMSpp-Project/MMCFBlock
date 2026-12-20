@@ -399,6 +399,10 @@ bool MMCFNetworkDesignBlock::separate_Benders_cut( double eps_rel )
  const int st = slvr->compute();
  if( ( st != Solver::kOK ) && ( st != Solver::kLowPrecision ) )
   return( false );
+ // the cut is read off the dual solution, which a Solver may not have
+ // (e.g., one that has solved the copy as a MIP)
+ if( ! slvr->has_dual_solution() )
+  return( false );
  f_slv_val = slvr->get_var_value();
  slvr->get_dual_solution();
 

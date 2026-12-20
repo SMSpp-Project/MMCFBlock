@@ -107,6 +107,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MMCFBlock::load: can't open file <file>.nod`, in which the name of the
   file was glued to the message
 
+- `MMCFNetworkDesignBlock::separate_Benders_cut()` adds no cut when the
+  Solver of the hidden copy has no dual solution, rather than reading the
+  duals without asking `has_dual_solution()`, which a `:MILPSolver` that has
+  none now refuses by throwing
+
 ## [0.7.0] - 2026-11-16
 
 
