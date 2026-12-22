@@ -316,6 +316,11 @@ class MMCFMaxMinSolver : public Solver
  void set_Block( Block * block ) override;
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ using Solver::set_par;  // restore the hidden overloaded methods
+ using Solver::get_int_par;
+ using Solver::get_dbl_par;
+ using Solver::get_str_par;
+
  /// sets the int parameters (see the class comment)
 
  void set_par( idx_type par , int value ) override;
