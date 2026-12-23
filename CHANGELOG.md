@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `dblNewtonAcc`, `dblNewtonSigma`, `intNewtonArchive`, `intNewtonRetry`
+  and `intNewtonBisect` of `MMCFMaxMinSolver`, the inexact Newton method of
+  `intSearch` 2, all 0 by default (the behaviour before): each step asks
+  the inner `Solver` for an accuracy proportional to `dblLevelTol` and to
+  the weight of the best certificate, and gives it a cutoff with the margin
+  of `dblCutOffGap` of `BundleSolver`, stopping it at a certificate worth
+  about `dblNewtonSigma` times the value its model predicts; a certificate
+  enters only if it agrees with the dual value of the inner `Solver` up to
+  the rounding and the `dblRelAcc` of the inner `Solver` and of those of
+  the components (`get_rejected_certificates()` counts those rejected), the
+  last `intNewtonArchive` ones are kept, start each level from the lowest
+  of their roots and freeze a pair if any of them does; a level is closed
+  only once some pair of U is frozen, a step with no progress being
+  repeated at most `intNewtonRetry` times and followed by at most
+  `intNewtonBisect` bisection steps, budgets per level
+
+- `intNewtonClose` and `strFallbackBSC` of `MMCFMaxMinSolver`: a level of
+  the Newton method whose budgets are spent fails (0, the default), is
+  closed at its lower bound with `compute()` returning `kLowPrecision` (1),
+  or is closed by the Linear Program of the linear method given the frozen
+  pairs (2), solved by the `Solver` of `strFallbackBSC`;
+  `get_level_closings()` tells how each level was closed
+
+- `get_demands()`, `get_level_gaps()` and `max_level()` of
+  `MMCFMaxMinSolver`, with which `MMCFMaxMin_test -k` checks that every
+  level is routable given the previous ones and within `dblLevelTol` of
+  its max-min value
+
 - `intSearch` 2 of `MMCFMaxMinSolver`: each level by the Newton
   (Dinkelbach) method on the demand that the slack copy alone cannot send,
   whose Lagrangian dual of the mutual capacities gives, for any

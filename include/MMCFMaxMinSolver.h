@@ -29,6 +29,11 @@
 /*------------------------------ INCLUDES ----------------------------------*/
 /*--------------------------------------------------------------------------*/
 
+#include <array>
+#include <limits>
+#include <string>
+#include <vector>
+
 #include "AbstractBlock.h"
 
 #include "BlockSolverConfig.h"
@@ -244,7 +249,12 @@ namespace SMSpp_di_unipi_it
  *   the dual of its row is larger than this; if none is, the one of
  *   largest absolute value is; with intSearch == 2, the largest error on
  *   the rate of a frozen commodity, relative to \f$ \max\{ 1 , t_{lo}
- *   \} \f$;
+ *   \} \f$. A pair is frozen if this holds for the certificate of
+ *   \f$ t_{hi} \f$ or for any certificate kept [see intNewtonArchive];
+ *   the gap of a certificate being about \f$ C \Delta \f$ plus the error
+ *   of the step, some pair is frozen once \f$ \Delta \leq \f$
+ *   dblFreezeTol \f$ \max\{ 1 , t_{lo} \} w_{\max} / C \f$, which is
+ *   what the steps that close a level aim at;
  *
  * - dblLevelTol [1e-6]: a step whose inner Solver returns kLowPrecision is
  *   used only if the bounds it gives on the optimal value \f$ v \f$ of the
@@ -256,10 +266,32 @@ namespace SMSpp_di_unipi_it
  *   a level relative to \f$ \max\{ 1 , t_{lo} \} \f$, compute() failing
  *   if a Newton step does not decrease \f$ t_{hi} \f$ before, and the
  *   largest loss of the frozen commodities in the primal solution that
- *   gives \f$ t_{lo} \f$;
+ *   gives \f$ t_{lo} \f$. The level is closed only when, besides, some
+ *   pair of U is frozen by the rule of dblFreezeTol; otherwise the Newton
+ *   method goes on at \f$ t_{hi} \f$ with a tighter accuracy, or by
+ *   bisection [see intNewtonRetry, intNewtonBisect, intNewtonClose], since
+ *   with inexact steps \f$ \Delta \leq \f$ dblLevelTol
+ *   \f$ \max\{ 1 , t_{lo} \} \f$ does not make the gap small enough for
+ *   any pair;
+ *
+ * - intNewtonArchive [0], intNewtonRetry [0], intNewtonBisect [0],
+ *   intNewtonClose [0], dblNewtonAcc [0], dblNewtonSigma [0]: the inexact
+ *   Newton steps of intSearch == 2, their certificates and the way a level
+ *   is closed (see each of them below); with all 0, the defaults, each
+ *   Newton step uses the configured accuracy of the inner Solver and a
+ *   level is closed as said above;
+ *
+ * - intNewtonCut [0]: the cutoff of the Newton steps with dblNewtonSigma
+ *   > 0, 0 for that of dblNewtonSigma, 1 for none before the first
+ *   certificate and 0.1 \f$ ( t_j - t_{lo} ) C \f$ after it, with no
+ *   margin (a parameter to compare the two rules);
  *
  * - strInnerBSC [""]: the filename of the BlockSolverConfig of the inner
- *   Solver.
+ *   Solver;
+ *
+ * - strFallbackBSC [""]: the filename of the BlockSolverConfig of the
+ *   Linear Program of intNewtonClose == 2, and of max_level() with
+ *   intSearch == 2.
  *
  * After compute() the rates are given by get_rates(), the value of each
  * linear step (level) by get_levels(), the number of compute() of the
@@ -268,7 +300,14 @@ namespace SMSpp_di_unipi_it
  * get_var_solution() writes the flows of the last feasible Linear Program,
  * which are max-min fair, into the Variable of the MMCFBlock (if it has
  * them); with intSearch == 2, those of the last primal solution, divided by
- * its \f$ \rho \f$, so that they are within the capacities. */
+ * its \f$ \rho \f$, so that they are within the capacities, or those of
+ * the Linear Program of intNewtonClose == 2 if a level was closed by it
+ * last. The demand of each pair is given by get_demands(), the
+ * \f$ \Delta \f$ of each level by get_level_gaps(), how it was closed by
+ * get_level_closings(), and the certificates of a Newton step rejected by
+ * get_rejected_certificates(); max_level() solves the Linear Program of the
+ * linear method with some pairs fixed at given rates, with which a run can
+ * be checked level by level. */
 
 class MMCFMaxMinSolver : public Solver
 {
@@ -284,6 +323,67 @@ class MMCFMaxMinSolver : public Solver
  enum int_par_type_MMS {
   intSearch = intLastAlgPar ,  ///< 0 linear, 1 binary, 2 Newton
   intScratch ,                 ///< a new inner Solver for each LP
+
+  intNewtonArchive , ///< certificates kept across the Newton steps
+  /**< With intSearch == 2, the number k of the last certificates
+   * \f$ ( w , \kappa^\top \mu ) \f$ with \f$ \ell > 0 \f$ that are kept,
+   * w and \f$ \kappa^\top \mu \f$ coming from the same multipliers: each
+   * gives a lower bound on \f$ V( t ) \f$ for every t and every set of
+   * frozen pairs, by weak duality, and a level starts from the lowest of
+   * their roots above the previous level; the freezing uses them all [see
+   * dblFreezeTol]. A certificate enters only if \f$ \ell( t_j ) \f$ agrees
+   * with the dual value of the inner Solver within four times the
+   * tolerance of the test, both being at the same multipliers. The
+   * bound \f$ w_h \leq \min\{ 1 , \delta_h( \mu ) \} \f$ holds because
+   * with intSearch == 2 the components are uncapacitated: build() lifts
+   * every individual capacity, which it requires not below the mutual one.
+   * With 0, the default, only the certificate of \f$ t_{hi} \f$ is kept. */
+
+  intNewtonRetry , ///< Newton steps of a level repeated at the same t
+  /**< With intSearch == 2, the most Newton steps of a level that are
+   * repeated: a step that does not lower \f$ t_{hi} \f$ is repeated at the
+   * same t if it ended with kStopIter, kStopTime or kLowPrecision, and once
+   * with the accuracy of dblNewtonAcc divided by 100 if it ended with kOK;
+   * a step at \f$ t_{hi} \f$ once \f$ \Delta \leq \f$ dblLevelTol
+   * \f$ \max\{ 1 , t_{lo} \} \f$ with no pair to freeze (a closing step,
+   * with the accuracy of dblNewtonAcc) counts as well. The repetition with
+   * no cutoff of a step that ended with kCutOff and no dual solution [see
+   * dblNewtonSigma] does not count. The budget is per level: it is reset
+   * when a level starts, not by the progress, so that with it the end of a
+   * level is practical rather than guaranteed, as the steps that make
+   * progress are not counted. With 0, the default, and intNewtonBisect and
+   * intNewtonClose 0, a step with no progress makes compute() fail. */
+
+  intNewtonBisect , ///< bisection steps of a level
+  /**< With intSearch == 2, the most steps of a level at
+   * \f$ t = ( t_{lo} + t_{hi} ) / 2 \f$, done once intNewtonRetry is spent
+   * (or at once after a kCutOff with no progress): a certificate lowers
+   * \f$ t_{hi} \f$, a primal solution with \f$ V( t ) = 0 \f$ raises
+   * \f$ t_{lo} \f$. A budget per level, as intNewtonRetry; 0, the
+   * default, is none. */
+
+  intNewtonClose , ///< how a level is closed when its budgets are spent
+  /**< With intSearch == 2, what a level does once intNewtonRetry and
+   * intNewtonBisect are spent with no pair frozen: 0, the default, fails,
+   * as compute() does without them; 1 closes the level at \f$ t_{lo} \f$,
+   * freezing at least the free pair of largest weight of the best
+   * certificate, and compute() returns kLowPrecision; 2 closes it at the
+   * value of the Linear Program of the linear method (intSearch == 0)
+   * given the frozen pairs, solved by the Solver of strFallbackBSC, and
+   * freezes the pairs as the linear method does [see dblFreezeTol]; if the
+   * frozen rates are not routable, each is lowered by dblLevelTol
+   * \f$ \max\{ 1 , rate \} \f$ in that Linear Program only. With 2 and no
+   * strFallbackBSC the level is closed as with 1. How each level was
+   * closed is given by get_level_closings(). */
+
+  intNewtonCut , ///< the cutoff rule of the Newton steps (a test parameter)
+  /**< With intSearch == 2 and dblNewtonSigma > 0: 0, the default, gives the
+   * inner Solver the cutoff and the margin of dblNewtonSigma; 1 gives no
+   * cutoff before the first certificate and \f$ c_j = 0.1 ( t_j - t_{lo} )
+   * C \f$ after it, with no margin, only if \f$ c_j > \varepsilon_j + 2
+   * \cdot 10^{-9} \max\{ 1 , \sum_h r_h \} \f$. It is there to measure
+   * the two rules on the same instances. */
+
   intLastMMSPar  ///< first allowed int parameter for derived classes
   };
 
@@ -291,14 +391,97 @@ class MMCFMaxMinSolver : public Solver
  enum dbl_par_type_MMS {
   dblFreezeTol = dblLastAlgPar ,  ///< threshold of a freeze
   dblLevelTol ,                   ///< certified gap of a kLowPrecision step
+
+  dblNewtonAcc ,   ///< accuracy of a Newton step, as a fraction
+  /**< With intSearch == 2 and a positive value \f$ \alpha \f$, each Newton
+   * step asks the inner Solver for the accuracy
+   * \f$ \varepsilon_j = \max\{ \alpha \lambda \max\{ 1 , t_j \} C ,
+   * \varepsilon_0 \} \f$ on \f$ V( t_j ) \f$, both as dblAbsAcc and as
+   * \f$ \min\{ \varepsilon_j , 0.1 \} \f$ as dblRelAcc (a relative
+   * accuracy of 1 or more turns the tests on \f$ 1 - \f$ dblRelAcc of a
+   * bundle method upside down), with \f$ \lambda \f$ =
+   * dblLevelTol, \f$ C = \sum_{h \in U} w_h \f$ the weights of the best
+   * certificate and \f$ \varepsilon_0 \f$ the smaller of the dblAbsAcc and
+   * of the dblRelAcc the inner Solver was configured with. If the dual
+   * value returned were within \f$ \varepsilon \f$ of \f$ V( t_j ) \f$,
+   * the root of the new \f$ \ell \f$ would be off by about
+   * \f$ \varepsilon / C' \f$, \f$ C' \f$ its slope, i.e., about
+   * \f$ \alpha \lambda \max\{ 1 , t_j \} \f$ if \f$ C' \geq C \f$ and
+   * \f$ C / C' \f$ times that otherwise; this is an estimate, not a bound,
+   * since the stopping test of a bundle method with unbounded multipliers
+   * does not certify \f$ V( t_j ) - \bar{\phi} \leq \varepsilon \f$.
+   * Before the first certificate,
+   * and with a certificate whose C is below 1e-9, \f$ C = |U| \f$. The
+   * closing steps of a level (a Newton step at \f$ t_{hi} \f$ once
+   * \f$ t_{hi} - t_{lo} \f$ is within dblLevelTol and no commodity
+   * freezes) use \f$ \max\{ \alpha \min\{ \lambda , \phi w_{max} / C \}
+   * \max\{ 1 , t_j \} C , \varepsilon_0 \} \f$, \f$ \phi \f$ =
+   * dblFreezeTol. With 0, the default, the configured accuracy is always
+   * used. The values the inner Solver had are given back when compute()
+   * ends. */
+
+  dblNewtonSigma , ///< share of the bound a Newton step has to certify
+  /**< With intSearch == 2 and \f$ \sigma \in ( 0 , 1 ) \f$, each Newton step
+   * gives the inner Solver the cutoff (dblUpCutOff) \f$ L_j = 2 \cdot
+   * 10^{-9} \max\{ 1 , 2 \sum_h \tilde{d}_h \} \f$ (\f$ \tilde{d}_h \f$
+   * the demand of a free pair and the rate of a frozen one), at least
+   * twice the tolerance by which \f$ \ell( t_j ) > 0 \f$ is tested for any
+   * certificate, and, if it has one by that name, the margin
+   * (dblCutOffGap of BundleSolver) \f$ ( 1 - \sigma ) / \sigma \f$: the
+   * inner Solver stops
+   * at a dual value \f$ \bar{\phi} \geq L_j \f$ whose predicted improvement
+   * is at most \f$ ( 1 - \sigma ) / \sigma ( \bar{\phi} - L_j ) \f$, i.e.,
+   * at a certificate worth about \f$ \sigma \f$ times the value its model
+   * predicts, which is not a bound on \f$ V( t_j ) \f$ (W. Dinkelbach
+   * (1967), with inexact steps). A
+   * Solver that ignores dblCutOffGap stops at the first value beyond
+   * \f$ L_j \f$, which is still a certificate. The inner Solver must give
+   * the dual solution also when it stops at the cutoff: an exact Solver of
+   * a Linear Program (HiGHS, say) may stop with none, and the step is
+   * then repeated with no cutoff. The certificate is read from the
+   * potentials that get_dual_solution() of the inner Solver writes in the
+   * MCFBlock; a LagrangianDualSolver solves again there every component
+   * not computed at the multipliers it returns
+   * [see LagBFunction::computed_at_current_point()], so that they are
+   * those of the multipliers whatever the exit. A certificate
+   * is used only if \f$ \ell( t_j ) \f$ agrees with get_lb() of the inner
+   * Solver within \f$ ( 4 \cdot 10^{-9} + \epsilon_c ) \max\{ 1 , s \}
+   * \f$, \f$ s = \kappa^\top \mu + \sum \tilde{d} w \f$, i.e., 4 times
+   * the tolerance of the test of \f$ \ell \f$ plus the accuracy of the
+   * values the two come from: \f$ \epsilon_c \f$ is the dblRelAcc of the
+   * inner Solver as configured plus the largest dblRelAcc of the Solvers
+   * registered to the sub-Blocks of the slack copy (0 for those that have
+   * none), since both values are computed by those Solvers at the same
+   * multipliers, and only up to their accuracy [see intNewtonArchive].
+   * The closing steps of a level have no cutoff.
+   * With 0, the default, no cutoff and no margin. */
+
   dblLastMMSPar  ///< first allowed double parameter for derived classes
   };
 
  /// public enum for the string parameters of MMCFMaxMinSolver
  enum str_par_type_MMS {
   strInnerBSC = strLastAlgPar ,  ///< BlockSolverConfig of the inner one
+
+  strFallbackBSC , ///< BlockSolverConfig of the Linear Program of a closing
+  /**< The filename of the BlockSolverConfig whose first Solver in the
+   * factory solves the Linear Program of intNewtonClose == 2 (a
+   * :MILPSolver, as HiGHSMILPSolver in MMFLPBSCfg.txt), on a slack copy of
+   * its own built at the first level closed so; with intSearch == 2 it is
+   * also the one of max_level(). "", the default, is none. */
+
   strLastMMSPar  ///< first allowed string parameter for derived classes
   };
+
+ /// how each level was closed, in the order of get_levels()
+ /** eClosed by the Newton method, eForced by intNewtonClose == 1 (or 2
+  * with no strFallbackBSC), eFallback by the Linear Program of
+  * intNewtonClose == 2, eFallbackRelaxed by it with the rates of the
+  * frozen pairs lowered by dblLevelTol max{1, rate}; all eClosed with
+  * intSearch < 2. */
+
+ enum level_closing { eClosed = 0 , eForced , eFallback ,
+                      eFallbackRelaxed };
 
 /*---------------------- CONSTRUCTOR AND DESTRUCTOR ------------------------*/
  /// constructor: no Block, no inner Solver
@@ -332,8 +515,8 @@ class MMCFMaxMinSolver : public Solver
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// sets the string parameters (see the class comment)
- /** Sets strInnerBSC, reading the BlockSolverConfig out of the file;
-  * std::invalid_argument is thrown if it is not one. */
+ /** Sets strInnerBSC and strFallbackBSC, reading the BlockSolverConfig out
+  * of the file; std::invalid_argument is thrown if it is not one. */
 
  void set_par( idx_type par , std::string && value ) override;
 
@@ -350,8 +533,10 @@ class MMCFMaxMinSolver : public Solver
 
  void set_log( std::ostream * log_stream = nullptr ) override {
   Solver::set_log( log_stream );
-  if( f_inner )
-   f_inner->set_log( log_stream );
+  if( f_lp.inner )
+   f_lp.inner->set_log( log_stream );
+  if( f_fb.inner )
+   f_fb.inner->set_log( log_stream );
   }
 
 /*--------------------- METHODS FOR SOLVING THE MODEL ----------------------*/
@@ -361,7 +546,10 @@ class MMCFMaxMinSolver : public Solver
   * Solver fails on a Linear Program that has a solution (the linear steps
   * have one, since giving 0 to every commodity of U is feasible); the
   * inner Solver ending a linear step with kLowPrecision is a failure, as
-  * its value may be far from the optimal one. */
+  * its value may be far from the optimal one. With intSearch == 2, it
+  * returns kLowPrecision if all the commodities have been frozen but some
+  * level was closed at \f$ t_{lo} \f$ by intNewtonClose [see
+  * get_level_closings()]. */
 
  int compute( bool changedvars = true ) override;
 
@@ -402,6 +590,62 @@ class MMCFMaxMinSolver : public Solver
   }
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the demand of each pair, in the order of get_rates()
+
+ [[nodiscard]] const Vec_double & get_demands( void ) const {
+  return( v_dem );
+  }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns \f$ \Delta = t_{hi} - t_{lo} \f$ of each level
+ /** In the order of get_levels(); 0 with intSearch < 2 and for a level
+  * closed by the Linear Program of intNewtonClose == 2. */
+
+ [[nodiscard]] const Vec_double & get_level_gaps( void ) const {
+  return( v_gap );
+  }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// how each level was closed, in the order of get_levels()
+
+ [[nodiscard]] const std::vector< level_closing > &
+  get_level_closings( void ) const { return( v_closing ); }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// returns the certificates rejected in the last compute()
+ /** With intSearch == 2 and intNewtonArchive or dblNewtonSigma positive, a
+  * certificate \f$ \ell( t_j ) \f$ is rejected if it differs from get_lb()
+  * of the inner Solver by more than 4 times the tolerance of its test plus
+  * the accuracy of the Solvers that compute them [see dblNewtonSigma]; each
+  * rejection is also a line of the log. */
+
+ [[nodiscard]] Index get_rejected_certificates( void ) const {
+  return( f_rejected );
+  }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// the value of the Linear Program of the linear method
+ /** The largest t such that every pair h with fixed[ h ] false gets at
+  * least \f$ \min\{ t , D_h \} \f$ while every pair with fixed[ h ] true
+  * gets at least rate[ h ], each pair at most its demand \f$ D_h \f$, i.e.,
+  * the Linear Program of the linear method (intSearch == 0) with the
+  * pairs fixed; \p rate and \p fixed are in the order of get_demands(),
+  * and both empty mean all pairs free. It is solved by the inner Solver
+  * with intSearch < 2 and by the Solver of strFallbackBSC with
+  * intSearch == 2, on the structure that compute() uses, built here if
+  * there is none (the pairs, hence the size of get_demands(), are only
+  * known then); no level is recorded and get_rates() is not changed.
+  * Returns -Inf if the Linear Program is empty, NaN if the structure
+  * cannot be built (the Block is not an MMCFBlock, or no Solver of the
+  * BlockSolverConfig is in the factory) or the inner Solver fails;
+  * std::invalid_argument is thrown if \p rate or \p fixed are neither
+  * empty nor of the size of get_demands(), or if build() throws it, and
+  * std::logic_error with intSearch == 2 and no strFallbackBSC. */
+
+ double max_level( const Vec_double & rate ,
+                   const std::vector< bool > & fixed );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// returns the number of Linear Programs solved by the last compute()
 
  [[nodiscard]] Index get_num_LP( void ) const { return( f_nlp ); }
@@ -416,7 +660,9 @@ class MMCFMaxMinSolver : public Solver
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// returns the inner Solver (nullptr if there is none)
 
- [[nodiscard]] Solver * get_inner_Solver( void ) const { return( f_inner ); }
+ [[nodiscard]] Solver * get_inner_Solver( void ) const {
+  return( f_lp.inner );
+  }
 
 /*----------------- METHODS FOR HANDLING THE PARAMETERS --------------------*/
 
@@ -435,7 +681,7 @@ class MMCFMaxMinSolver : public Solver
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
  [[nodiscard]] int get_dflt_int_par( idx_type par ) const override {
-  if( ( par == intSearch ) || ( par == intScratch ) )
+  if( ( par >= intSearch ) && ( par < intLastMMSPar ) )
    return( 0 );
   return( Solver::get_dflt_int_par( par ) );
   }
@@ -443,13 +689,15 @@ class MMCFMaxMinSolver : public Solver
  [[nodiscard]] double get_dflt_dbl_par( idx_type par ) const override {
   if( ( par == dblFreezeTol ) || ( par == dblLevelTol ) )
    return( 1e-6 );
+  if( ( par == dblNewtonAcc ) || ( par == dblNewtonSigma ) )
+   return( 0 );
   return( Solver::get_dflt_dbl_par( par ) );
   }
 
  [[nodiscard]] const std::string & get_dflt_str_par( idx_type par )
   const override {
   static const std::string empty;
-  if( par == strInnerBSC )
+  if( ( par == strInnerBSC ) || ( par == strFallbackBSC ) )
    return( empty );
   return( Solver::get_dflt_str_par( par ) );
   }
@@ -461,6 +709,16 @@ class MMCFMaxMinSolver : public Solver
    return( f_search );
   if( par == intScratch )
    return( f_scratch );
+  if( par == intNewtonArchive )
+   return( f_narch );
+  if( par == intNewtonRetry )
+   return( f_nretry );
+  if( par == intNewtonBisect )
+   return( f_nbisect );
+  if( par == intNewtonClose )
+   return( f_nclose );
+  if( par == intNewtonCut )
+   return( f_ncut );
   if( par == intLogVerb )
    return( f_verb );
   return( Solver::get_int_par( par ) );
@@ -471,6 +729,10 @@ class MMCFMaxMinSolver : public Solver
    return( f_tol );
   if( par == dblLevelTol )
    return( f_lvl_tol );
+  if( par == dblNewtonAcc )
+   return( f_nacc );
+  if( par == dblNewtonSigma )
+   return( f_nsigma );
   return( Solver::get_dbl_par( par ) );
   }
 
@@ -478,6 +740,8 @@ class MMCFMaxMinSolver : public Solver
   const override {
   if( par == strInnerBSC )
    return( f_bsc_name );
+  if( par == strFallbackBSC )
+   return( f_fb_name );
   return( Solver::get_str_par( par ) );
   }
 
@@ -489,6 +753,16 @@ class MMCFMaxMinSolver : public Solver
    return( intSearch );
   if( name == "intScratch" )
    return( intScratch );
+  if( name == "intNewtonArchive" )
+   return( intNewtonArchive );
+  if( name == "intNewtonRetry" )
+   return( intNewtonRetry );
+  if( name == "intNewtonBisect" )
+   return( intNewtonBisect );
+  if( name == "intNewtonClose" )
+   return( intNewtonClose );
+  if( name == "intNewtonCut" )
+   return( intNewtonCut );
   return( Solver::int_par_str2idx( name ) );
   }
 
@@ -498,6 +772,10 @@ class MMCFMaxMinSolver : public Solver
    return( dblFreezeTol );
   if( name == "dblLevelTol" )
    return( dblLevelTol );
+  if( name == "dblNewtonAcc" )
+   return( dblNewtonAcc );
+  if( name == "dblNewtonSigma" )
+   return( dblNewtonSigma );
   return( Solver::dbl_par_str2idx( name ) );
   }
 
@@ -505,6 +783,8 @@ class MMCFMaxMinSolver : public Solver
   const override {
   if( name == "strInnerBSC" )
    return( strInnerBSC );
+  if( name == "strFallbackBSC" )
+   return( strFallbackBSC );
   return( Solver::str_par_str2idx( name ) );
   }
 
@@ -512,31 +792,31 @@ class MMCFMaxMinSolver : public Solver
 
  [[nodiscard]] const std::string & int_par_idx2str( idx_type idx )
   const override {
-  static const std::string par = "intSearch";
-  static const std::string scr = "intScratch";
-  if( idx == intSearch )
-   return( par );
-  if( idx == intScratch )
-   return( scr );
+  static const std::array< std::string , 7 > pars = {
+   "intSearch" , "intScratch" , "intNewtonArchive" , "intNewtonRetry" ,
+   "intNewtonBisect" , "intNewtonClose" , "intNewtonCut" };
+  if( ( idx >= intSearch ) && ( idx < intLastMMSPar ) )
+   return( pars[ idx - intSearch ] );
   return( Solver::int_par_idx2str( idx ) );
   }
 
  [[nodiscard]] const std::string & dbl_par_idx2str( idx_type idx )
   const override {
-  static const std::string par = "dblFreezeTol";
-  static const std::string lvl = "dblLevelTol";
-  if( idx == dblFreezeTol )
-   return( par );
-  if( idx == dblLevelTol )
-   return( lvl );
+  static const std::array< std::string , 4 > pars = {
+   "dblFreezeTol" , "dblLevelTol" , "dblNewtonAcc" , "dblNewtonSigma" };
+  if( ( idx >= dblFreezeTol ) && ( idx < dblLastMMSPar ) )
+   return( pars[ idx - dblFreezeTol ] );
   return( Solver::dbl_par_idx2str( idx ) );
   }
 
  [[nodiscard]] const std::string & str_par_idx2str( idx_type idx )
   const override {
   static const std::string par = "strInnerBSC";
+  static const std::string fb = "strFallbackBSC";
   if( idx == strInnerBSC )
    return( par );
+  if( idx == strFallbackBSC )
+   return( fb );
   return( Solver::str_par_idx2str( idx ) );
   }
 
@@ -544,39 +824,143 @@ class MMCFMaxMinSolver : public Solver
 
  protected:
 
+/*--------------------------- PROTECTED TYPES ------------------------------*/
+
+ /// a parameter of solve() that is not given
+ static constexpr double NaN = std::numeric_limits< double >::quiet_NaN();
+
+ /// a Linear Program of the linear method, or the slack copy of Newton
+ /** R, with the sub-Block T holding t and the slack copy S, the rows
+  * \f$ s_h + t \leq D_h \f$, the bound on t and the Objective min -t,
+  * the current right-hand sides and capacities of the slack arcs, and the
+  * inner Solver made out of the BlockSolverConfig bsc (not owned), the
+  * is-th one of it, registered to R. With intSearch == 2, f_lp has S and
+  * the inner Solver of the Newton method only, registered to S. */
+
+ struct LinearLP {
+  AbstractBlock * R = nullptr;    ///< the Block of the LP
+  AbstractBlock * T = nullptr;    ///< the sub-Block of R with t
+  MMCFBlock * S = nullptr;        ///< the slack copy, a sub-Block of R
+  ColVariable * t = nullptr;      ///< the variable t of R
+  std::vector< FRowConstraint > * rows = nullptr;  ///< the rows of R
+  BoxConstraint * bound = nullptr;  ///< the bound on t of R
+  FRealObjective obj;             ///< the Objective of T
+  Vec_double rhs;                 ///< the current right-hand side of a row
+  Vec_double cap;                 ///< the current capacity of a slack arc
+  BlockSolverConfig * bsc = nullptr;  ///< the BlockSolverConfig of inner
+  Solver * inner = nullptr;       ///< the inner Solver
+  Index is = 0;                   ///< its position in bsc
+  bool used = false;              ///< true if inner has solved an LP
+  };
+
 /*-------------------------- PROTECTED METHODS -----------------------------*/
 
- /// builds R out of the MMCFBlock and attaches the inner Solver to it
- /** Returns false, leaving nothing built, if there is no MMCFBlock or no
-  * BlockSolverConfig or none of its Solver is in the factory;
-  * std::invalid_argument is thrown if a commodity has more than one
-  * origin and more than one destination. */
+ /// builds the structure of compute() and attaches the inner Solver to it
+ /** That is, f_lp, the pairs and, with intSearch == 2, the slack copy for
+  * the Newton method. Returns false, leaving nothing built, if there is no
+  * MMCFBlock or no BlockSolverConfig or none of its Solver is in the
+  * factory; std::invalid_argument is thrown if a commodity has more than
+  * one origin and more than one destination. */
 
  bool build( void );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
- /// makes a new inner Solver out of the BlockSolverConfig, registered to R
+ /// the first Solver of \p bsc that is in the factory (Inf if none)
 
- void new_inner( void );
+ static Index first_in_factory( const BlockSolverConfig * bsc );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
- /// deletes R and the inner Solver, if any
+ /// the Variable of the slack copy \p S, with all the flow costs 0
+ /** The infinite ones (the arcs closed to a commodity) are left as they
+  * are. */
+
+ static void zero_costs( MMCFBlock * S );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// builds R around the slack copy \p S and the inner Solver of \p L
+ /** \p S has its Variable and zero costs [see zero_costs()], and the pairs
+  * are those of build(); the inner Solver is the \p is-th of \p bsc. */
+
+ void build_lp( LinearLP & L , MMCFBlock * S , BlockSolverConfig * bsc ,
+                Index is );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// builds f_fb out of a new slack copy, returning false if it cannot
+ /** False is returned if there is no strFallbackBSC or none of its Solver
+  * is in the factory. */
+
+ bool build_fallback( void );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// makes a new inner Solver of \p L out of its BlockSolverConfig
+ /** It is registered to R, or to S if there is no R. For the inner Solver
+  * of the Newton method, its dblAbsAcc, dblRelAcc, dblUpCutOff and, if it
+  * has one, dblCutOffGap are saved [see dblNewtonAcc]. */
+
+ void new_inner( LinearLP & L );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// deletes R (or S) and the inner Solver of \p L, if any
+
+ static void drop_lp( LinearLP & L );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// deletes f_lp and f_fb
 
  void drop( void );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
- /// sets the state of commodity h (an index into the rows)
+ /// sets the state of pair h (an index into the rows) of \p L
  /** Sets the right-hand side of the row of h to \p rhs and the capacity of
   * its slack arc to \p cap, issuing a Modification only for what changes. */
 
- void set_state( Index h , double rhs , double cap );
+ void set_state( LinearLP & L , Index h , double rhs , double cap );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
- /// solves R, returning the status of the inner Solver
+ /// solves \p L, returning the status of the inner Solver
  /** With intScratch, a new inner Solver replaces the previous one if the
-  * latter has already solved a Linear Program [see new_inner()]. */
+  * latter has already solved a Linear Program [see new_inner()]. Then the
+  * inner Solver is given the accuracy \p acc (as dblAbsAcc, and
+  * \f$ \min\{ acc , 0.1 \} \f$ as dblRelAcc), the cutoff \p cut
+  * (dblUpCutOff) and the margin \p gap (dblCutOffGap, if it has one by
+  * that name), each one only if not NaN [see dblNewtonAcc and
+  * dblNewtonSigma]. */
 
- int solve( void );
+ int solve( LinearLP & L , double acc = NaN , double cut = NaN ,
+            double gap = NaN );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// sets the double parameter \p name of the inner Solver of the Newton
+ /// method, if it has one by that name
+
+ void set_inner_par( const std::string & name , double value );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// gives the inner Solver of the Newton method back its saved values
+
+ void restore_inner( void );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// true if status \p st of the inner Solver of \p L can be used
+ /** kLowPrecision only if the bounds of the inner Solver certify its value
+  * within dblLevelTol, which is logged otherwise. */
+
+ bool accepted( LinearLP & L , int st );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// freezes at min{ t , D } the pairs of U with a nonzero dual in \p L
+ /** Those whose row in \p L has a dual larger than dblFreezeTol in
+  * absolute value, or, if none has and \p force, the one of largest. */
+
+ void freeze_by_duals( LinearLP & L , double t , bool force = true );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// the value of the Linear Program of \p L with some pairs fixed
+ /** As max_level(), with \p rate and \p fixed of the size of the pairs;
+  * the status of the inner Solver is written in \p st. */
+
+ double lp_level( LinearLP & L , const Vec_double & rate ,
+                  const std::vector< bool > & fixed , int & st );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// the search phase of intSearch == 1, returning false on failure
@@ -618,6 +1002,15 @@ class MMCFMaxMinSolver : public Solver
  double ell_eps( const Vec_double & w , double kmu ) const;
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// the relative accuracy of the dual value of the inner Solver
+ /** \f$ \epsilon_c \f$ of the bilateral test [see dblNewtonSigma]: the
+  * dblRelAcc of the inner Solver as configured, plus the largest dblRelAcc
+  * of the Solvers registered to the sub-Blocks of the slack copy, each
+  * read by name, 0 if not there. */
+
+ double comp_acc( void ) const;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// true if a commodity has been frozen since \p nfree were free
  /** Otherwise the level would be the same forever, and this is logged. */
 
@@ -642,36 +1035,81 @@ class MMCFMaxMinSolver : public Solver
 
  bool newton_level( void );
 
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// freezes the pairs of U that a level from \p t_lo to \p t_hi closes
+ /** Those with demand at most \p dbound at their demand, then those that
+  * the certificate of \f$ t_{hi} \f$, or any kept one [see
+  * intNewtonArchive], prices within dblFreezeTol at \p t_lo. With
+  * \p apply false nothing is frozen, and the number of pairs that would be
+  * is returned (counting all those at their demand, if any, only). */
+
+ Index freeze_newton( double t_lo , double dbound , bool apply );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// records a level of intSearch == 2
+
+ void push_level( double t , double gap , level_closing how ) {
+  v_level.push_back( t );
+  v_gap.push_back( gap );
+  v_closing.push_back( how );
+  f_tlo = t;
+  }
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// closes the level at \p t_lo, freezing at least one pair (intNewtonClose)
+ /** Returns false if no pair can be frozen, i.e., with no certificate
+  * pricing a pair of U. */
+
+ bool newton_forced( double t_lo , double t_hi );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// closes the level by the Linear Program of intNewtonClose == 2
+ /** As newton_forced() if there is no Solver of strFallbackBSC; returns
+  * false if the Linear Program fails, or is empty also with the rates of
+  * the frozen pairs lowered by dblLevelTol. */
+
+ bool newton_fallback( double t_lo , double t_hi );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// adds the certificate v_w, f_kmu to the archive [see intNewtonArchive]
+
+ void archive_certificate( void );
+
 /*--------------------------- PROTECTED FIELDS -----------------------------*/
 
  std::string f_bsc_name;           ///< filename of the BlockSolverConfig
  BlockSolverConfig * f_bsc = nullptr;  ///< the inner BlockSolverConfig
+ std::string f_fb_name;            ///< filename of strFallbackBSC
+ BlockSolverConfig * f_fb_bsc = nullptr;  ///< the one of strFallbackBSC
 
  int f_search = 0;                 ///< intSearch
  int f_scratch = 0;                ///< intScratch
+ int f_narch = 0;                  ///< intNewtonArchive
+ int f_nretry = 0;                 ///< intNewtonRetry
+ int f_nbisect = 0;                ///< intNewtonBisect
+ int f_nclose = 0;                 ///< intNewtonClose
+ int f_ncut = 0;                   ///< intNewtonCut
  int f_verb = 0;                   ///< intLogVerb
  double f_tol = 1e-6;              ///< dblFreezeTol
  double f_lvl_tol = 1e-6;          ///< dblLevelTol
+ double f_nacc = 0;                ///< dblNewtonAcc
+ double f_nsigma = 0;              ///< dblNewtonSigma
 
- AbstractBlock * f_R = nullptr;    ///< the Block of the LP (intSearch < 2)
- AbstractBlock * f_T = nullptr;    ///< the sub-Block of R with t
+ LinearLP f_lp;    ///< the structure of compute()
+ LinearLP f_fb;    ///< the Linear Program of intNewtonClose == 2
+ const LinearLP * f_xlp = nullptr;  ///< the one of the last solution
  double f_dmax = 0;                ///< the largest demand
- MMCFBlock * f_S = nullptr;        ///< its sub-Block, the slack copy
- Solver * f_inner = nullptr;       ///< the inner Solver, of R or of S
- Index f_is = 0;                   ///< its position in the BlockSolverConfig
- bool f_used = false;              ///< true if f_inner has solved an LP
- bool f_stale = true;              ///< true if R has to be built anew
+ bool f_stale = true;              ///< true if f_lp has to be built anew
 
- ColVariable * f_t = nullptr;      ///< the variable t of R
- std::vector< FRowConstraint > * f_rows = nullptr;  ///< the rows of R
- BoxConstraint * f_bound = nullptr;  ///< the bound on t of R
- FRealObjective f_obj;             ///< the Objective of T
+ double f_abs0 = 0;   ///< dblAbsAcc of the inner Solver of Newton
+ double f_rel0 = 0;   ///< its dblRelAcc
+ double f_cut0 = 0;   ///< its dblUpCutOff
+ double f_gap0 = 0;   ///< its dblCutOffGap, if f_has_gap
+ bool f_has_gap = false;  ///< true if it has a dblCutOffGap
 
  std::vector< Index > v_comm;   ///< the commodity of each row (pair)
  std::vector< Index > v_slack;  ///< the slack arc of each row
  Vec_double v_dem;   ///< the demand of each row
- Vec_double v_rhs;   ///< the current right-hand side of each row
- Vec_double v_cap;   ///< the current capacity of each slack arc
  std::vector< bool > v_free;  ///< true for the rows of U
 
  std::vector< Index > v_org;  ///< the origin of each row
@@ -685,9 +1123,16 @@ class MMCFMaxMinSolver : public Solver
  bool f_best = false;  ///< true if v_wb and f_kmub are there
  double f_tlo = 0;   ///< the lower bound of the level
  double f_rho = 1;   ///< the divisor of the last primal solution
+ std::vector< Vec_double > v_arch_w;  ///< the w of the kept certificates
+ Vec_double v_arch_kmu;  ///< their kappa^T mu
+ Index f_arch_next = 0;  ///< where the next one goes in the archive
+ Index f_rejected = 0;   ///< certificates rejected in the last compute()
+ bool f_forced = false;  ///< true if a level was closed at t_lo
 
  Vec_double v_rate;  ///< the rate of each row (pair)
  Vec_double v_level; ///< the value of each linear step
+ Vec_double v_gap;   ///< the Delta of each level
+ std::vector< level_closing > v_closing;  ///< how each level was closed
  Vec_double v_dist;  ///< the distinct demands, increasing, 0 first
  Index f_feas = 0;   ///< index in v_dist of the last feasible probe
  Index f_nfree = 0;  ///< number of rows in U

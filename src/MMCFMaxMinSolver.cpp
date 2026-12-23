@@ -53,6 +53,7 @@ MMCFMaxMinSolver::~MMCFMaxMinSolver()
 {
  drop();
  delete f_bsc;
+ delete f_fb_bsc;
  }
 
 /*--------------------------------------------------------------------------*/
@@ -68,6 +69,8 @@ void MMCFMaxMinSolver::set_Block( Block * block )
  Solver::set_Block( block );
  v_rate.clear();
  v_level.clear();
+ v_gap.clear();
+ v_closing.clear();
  f_status = kUnEval;
  }
 
@@ -75,6 +78,13 @@ void MMCFMaxMinSolver::set_Block( Block * block )
 
 void MMCFMaxMinSolver::set_par( idx_type par , int value )
 {
+ auto nonneg = [ & ]( int & f ) {
+  if( value < 0 )
+   throw( std::invalid_argument( "MMCFMaxMinSolver::set_par: negative " +
+                                 int_par_idx2str( par ) ) );
+  f = value;
+  };
+
  switch( par ) {
   case( intSearch ):
    if( ( value < 0 ) || ( value > 2 ) )
@@ -91,6 +101,27 @@ void MMCFMaxMinSolver::set_par( idx_type par , int value )
                                   "must be 0 or 1" ) );
    f_scratch = value;
    break;
+  case( intNewtonArchive ):
+   nonneg( f_narch );
+   break;
+  case( intNewtonRetry ):
+   nonneg( f_nretry );
+   break;
+  case( intNewtonBisect ):
+   nonneg( f_nbisect );
+   break;
+  case( intNewtonClose ):
+   if( ( value < 0 ) || ( value > 2 ) )
+    throw( std::invalid_argument( "MMCFMaxMinSolver::set_par: "
+                                  "intNewtonClose must be 0, 1 or 2" ) );
+   f_nclose = value;
+   break;
+  case( intNewtonCut ):
+   if( ( value < 0 ) || ( value > 1 ) )
+    throw( std::invalid_argument( "MMCFMaxMinSolver::set_par: "
+                                  "intNewtonCut must be 0 or 1" ) );
+   f_ncut = value;
+   break;
   case( intLogVerb ):
    f_verb = value;
    break;
@@ -103,24 +134,36 @@ void MMCFMaxMinSolver::set_par( idx_type par , int value )
 
 void MMCFMaxMinSolver::set_par( idx_type par , double value )
 {
- if( ( par != dblFreezeTol ) && ( par != dblLevelTol ) ) {
+ if( ( par < dblFreezeTol ) || ( par >= dblLastMMSPar ) ) {
   Solver::set_par( par , value );
   return;
   }
  if( ! ( value >= 0 ) )
   throw( std::invalid_argument( "MMCFMaxMinSolver::set_par: negative " +
                                 dbl_par_idx2str( par ) ) );
- if( par == dblFreezeTol )
-  f_tol = value;
- else
-  f_lvl_tol = value;
+ switch( par ) {
+  case( dblFreezeTol ):
+   f_tol = value;
+   break;
+  case( dblLevelTol ):
+   f_lvl_tol = value;
+   break;
+  case( dblNewtonAcc ):
+   f_nacc = value;
+   break;
+  default:  // dblNewtonSigma
+   if( value >= 1 )
+    throw( std::invalid_argument( "MMCFMaxMinSolver::set_par: "
+                                  "dblNewtonSigma must be in [ 0 , 1 )" ) );
+   f_nsigma = value;
+  }
  }
 
 /*--------------------------------------------------------------------------*/
 
 void MMCFMaxMinSolver::set_par( idx_type par , std::string && value )
 {
- if( par != strInnerBSC ) {
+ if( ( par != strInnerBSC ) && ( par != strFallbackBSC ) ) {
   Solver::set_par( par , std::move( value ) );
   return;
   }
@@ -135,6 +178,14 @@ void MMCFMaxMinSolver::set_par( idx_type par , std::string && value )
                                  "create a BlockSolverConfig out of " +
                                  value ) );
    }
+  }
+
+ if( par == strFallbackBSC ) {
+  drop_lp( f_fb );
+  delete f_fb_bsc;
+  f_fb_bsc = cfg;
+  f_fb_name = std::move( value );
+  return;
   }
 
  drop();
@@ -159,15 +210,23 @@ int MMCFMaxMinSolver::compute( bool changedvars )
   } release{ this };
 
  v_level.clear();
+ v_gap.clear();
+ v_closing.clear();
  f_nlp = 0;
  f_iter = 0;
  f_has_x = false;
+ f_xlp = nullptr;
+ f_rejected = 0;
+ f_forced = false;
+ v_arch_w.clear();
+ v_arch_kmu.clear();
+ f_arch_next = 0;
 
  auto mb = dynamic_cast< MMCFBlock * >( f_Block );
  if( ! mb )
   return( f_status = kError );
 
- if( f_stale || ( ! f_R ) ) {
+ if( f_stale || ( ! f_lp.S ) ) {
   drop();
   if( ! build() )
    return( f_status = kError );
@@ -181,17 +240,27 @@ int MMCFMaxMinSolver::compute( bool changedvars )
  if( f_search == 2 ) {
   f_best = false;
   f_tlo = 0;
+  f_status = kOK;
   while( f_nfree )
-   if( ! newton_level() )
-    return( f_status = kError );
-  return( f_status = kOK );
+   if( ! newton_level() ) {
+    f_status = kError;
+    break;
+    }
+  restore_inner();
+  if( ( f_status == kOK ) && f_forced ) {
+   f_status = kLowPrecision;
+   if( f_log && ( f_verb > 0 ) )
+    *f_log << "MMCFMaxMinSolver: levels closed at t_lo, largest Delta "
+           << *std::max_element( v_gap.begin() , v_gap.end() ) << std::endl;
+   }
+  return( f_status );
   }
 
  // all the commodities in U, which brings R back to P_0 after a previous
  // compute(), by Modification of the rows and of the slack arcs
- f_bound->set_lhs( 0 );
+ f_lp.bound->set_lhs( 0 );
  for( Index h = 0 ; h < v_comm.size() ; ++h )
-  set_state( h , v_dem[ h ] , v_dem[ h ] );
+  set_state( f_lp , h , v_dem[ h ] , v_dem[ h ] );
 
  v_dist.assign( 1 , 0 );
  v_dist.insert( v_dist.end() , v_dem.begin() , v_dem.end() );
@@ -221,21 +290,82 @@ int MMCFMaxMinSolver::compute( bool changedvars )
 void MMCFMaxMinSolver::get_var_solution( Configuration * solc )
 {
  auto mb = dynamic_cast< MMCFBlock * >( f_Block );
- if( ( ! mb ) || ( ! f_S ) || ( ! f_has_x ) )
+ if( ( ! mb ) || ( ! f_xlp ) || ( ! f_xlp->S ) || ( ! f_has_x ) )
   return;
 
  // the flows of the arcs of the MMCFBlock, the first ones of the copy,
  // within the capacities [see primal_lo()]
- const double rho = ( f_search == 2 ) ? f_rho : 1;
+ const double rho = ( ( f_search == 2 ) && ( f_xlp == & f_lp ) ) ? f_rho : 1;
  for( Index k = 0 ; k < mb->get_NComm() ; ++k )
   for( Index j = 0 ; j < mb->get_NArcs() ; ++j )
    if( auto x = mb->get_flow_variable( k , j ) )
-    if( auto xs = f_S->get_flow_variable( k , j ) )
+    if( auto xs = f_xlp->S->get_flow_variable( k , j ) )
      x->set_value( xs->get_value() / rho );
  }
 
 /*--------------------------------------------------------------------------*/
+
+double MMCFMaxMinSolver::max_level( const Vec_double & rate ,
+                                    const std::vector< bool > & fixed )
+{
+ if( ( f_search == 2 ) && ( ! f_fb_bsc ) )
+  throw( std::logic_error( "MMCFMaxMinSolver::max_level: intSearch 2 with "
+                           "no strFallbackBSC" ) );
+
+ if( f_stale || ( ! f_lp.S ) ) {
+  drop();
+  if( ! build() )
+   return( NaN );
+  f_stale = false;
+  }
+
+ const Index np = v_comm.size();
+ if( ( ( ! rate.empty() ) || ( ! fixed.empty() ) ) &&
+     ( ( rate.size() != np ) || ( fixed.size() != np ) ) )
+  throw( std::invalid_argument( "MMCFMaxMinSolver::max_level: rate and "
+                                "fixed must be empty or have " +
+                                std::to_string( np ) + " entries" ) );
+
+ if( ( f_search == 2 ) && ( ! f_fb.R ) && ( ! build_fallback() ) )
+  return( NaN );
+
+ int st;
+ return( lp_level( ( f_search == 2 ) ? f_fb : f_lp ,
+                   rate.empty() ? Vec_double( np , 0 ) : rate ,
+                   fixed.empty() ? std::vector< bool >( np , false ) : fixed ,
+                   st ) );
+ }
+
+/*--------------------------------------------------------------------------*/
 /*--------------------------- PROTECTED METHODS ----------------------------*/
+/*--------------------------------------------------------------------------*/
+
+Index MMCFMaxMinSolver::first_in_factory( const BlockSolverConfig * bsc )
+{
+ if( ! bsc )
+  return( Inf< Index >() );
+ const auto & names = bsc->get_SolverNames();
+ for( Index is = 0 ; is < names.size() ; ++is )
+  if( Solver::has_Solver( names[ is ] ) )
+   return( is );
+ return( Inf< Index >() );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void MMCFMaxMinSolver::zero_costs( MMCFBlock * S )
+{
+ // the MCFBlock exist once the Variable do
+ S->generate_abstract_variables();
+ for( Index k = 0 ; k < S->get_NComm() ; ++k ) {
+  auto mcf = static_cast< MCFBlock * >( S->get_nested_Block( k ) );
+  const auto & Ck = mcf->get_C();
+  for( Index j = 0 ; j < Ck.size() ; ++j )
+   if( ( Ck[ j ] != 0 ) && ( std::abs( Ck[ j ] ) < Inf< CNumber >() ) )
+    mcf->chg_cost( 0 , j , eNoMod , eNoMod );
+  }
+ }
+
 /*--------------------------------------------------------------------------*/
 
 bool MMCFMaxMinSolver::build( void )
@@ -245,12 +375,8 @@ bool MMCFMaxMinSolver::build( void )
   return( false );
 
  // the first Solver of the BlockSolverConfig that is in the factory
- const auto & names = f_bsc->get_SolverNames();
- const auto & cfgs = f_bsc->get_SolverConfigs();
- Index is = 0;
- while( ( is < names.size() ) && ( ! Solver::has_Solver( names[ is ] ) ) )
-  ++is;
- if( is >= names.size() )
+ const Index is = first_in_factory( f_bsc );
+ if( is == Inf< Index >() )
   return( false );
 
  // each commodity has one origin or one destination, so that the rate of
@@ -272,36 +398,19 @@ bool MMCFMaxMinSolver::build( void )
                                  "origin and more than one destination" ) );
   }
 
- f_S = mb->get_slack_copy( 0 );
- if( f_search < 2 ) {
-  f_R = new AbstractBlock();
-  f_T = new AbstractBlock( f_R );
-  f_R->add_nested_Block( f_T );
-  f_R->add_nested_Block( f_S );
-  }
-
- // the flow costs count for nothing in the Linear Programs: all zero, the
- // infinite ones (the arcs closed to a commodity) left as they are; the
- // MCFBlock exist once the Variable do
- f_S->generate_abstract_variables();
- for( Index k = 0 ; k < f_S->get_NComm() ; ++k ) {
-  auto mcf = static_cast< MCFBlock * >( f_S->get_nested_Block( k ) );
-  const auto & Ck = mcf->get_C();
-  for( Index j = 0 ; j < Ck.size() ; ++j )
-   if( ( Ck[ j ] != 0 ) && ( std::abs( Ck[ j ] ) < Inf< CNumber >() ) )
-    mcf->chg_cost( 0 , j , eNoMod , eNoMod );
-  }
+ // the flow costs count for nothing in the Linear Programs
+ auto S = mb->get_slack_copy( 0 );
+ zero_costs( S );
 
  // the rows: one per pair of an origin o and a destination d of a
  // commodity k, in this order, its slack being the flow of k on the hub arc
  // z -> d if k has one origin, on o -> z otherwise [see
- // MMCFBlock::get_slack_copy()], its demand the smaller of the deficits
+ // MMCFBlock::get_slack_copy()], its demand the smaller of the deficits;
+ // every slack copy has the same numbering
  const Index m = mb->get_NArcs();
- const auto & US = f_S->get_U();
  v_comm.clear();
  v_slack.clear();
  v_dem.clear();
- v_cap.clear();
  v_org.clear();
  v_dst.clear();
  for( Index k = 0 ; k < mb->get_NComm() ; ++k ) {
@@ -313,11 +422,9 @@ bool MMCFMaxMinSolver::build( void )
    if( B[ k ][ o ] > 0 )
     for( Index d = 0 ; d < nn ; ++d )
      if( B[ k ][ d ] < 0 ) {
-      const Index j = ( no == 1 ) ? m + nn + d : m + o;
       v_comm.push_back( k );
-      v_slack.push_back( j );
+      v_slack.push_back( ( no == 1 ) ? m + nn + d : m + o );
       v_dem.push_back( std::min( B[ k ][ o ] , - B[ k ][ d ] ) );
-      v_cap.push_back( US[ k ][ j ] );
       v_org.push_back( o );
       v_dst.push_back( d );
       }
@@ -325,195 +432,301 @@ bool MMCFMaxMinSolver::build( void )
  f_dmax = v_dem.empty() ? 0 :
           *std::max_element( v_dem.begin() , v_dem.end() );
 
- if( f_search == 2 ) {
-  // V( t ): the slack arcs cost 1, the hub is uncapacitated and so are the
-  // arcs whose individual capacity is not below the mutual one, which is
-  // redundant
-  const auto & U = mb->get_U();
-  const auto & UT = mb->get_UTot();
-  for( Index k = 0 ; k < f_S->get_NComm() ; ++k ) {
-   auto mcf = static_cast< MCFBlock * >( f_S->get_nested_Block( k ) );
-   const auto & Ck = mcf->get_C();
-   for( Index j = 0 ; j < Ck.size() ; ++j ) {
-    if( ! ( std::abs( Ck[ j ] ) < Inf< CNumber >() ) )
-     continue;
-    if( j < m ) {
-     const double u = ( U.size() > k ) && ( U[ k ].size() > j ) ?
-                      U[ k ][ j ] : Inf< FNumber >();
-     if( ( u < Inf< FNumber >() ) && ( u < UT[ j ] ) )
-      throw( std::invalid_argument( "MMCFMaxMinSolver::build: arc " +
-                                    std::to_string( j ) + " has an "
-                                    "individual capacity for commodity " +
-                                    std::to_string( k ) + ", which "
-                                    "intSearch 2 does not handle" ) );
-     }
-    mcf->chg_ucap( Inf< FNumber >() , j , eNoMod , eNoMod );
-    }
-   }
-  for( Index h = 0 ; h < v_comm.size() ; ++h )
-   static_cast< MCFBlock * >( f_S->get_nested_Block( v_comm[ h ] ) )->
-    chg_cost( 1 , v_slack[ h ] , eNoMod , eNoMod );
-
-  // the sign of the deficit of an origin, which r( t ) is given with
-  if( ! v_comm.empty() ) {
-   auto mcf = static_cast< MCFBlock * >(
-                                    f_S->get_nested_Block( v_comm.front() ) );
-   f_sgn = mcf->get_B( v_org.front() ) < 0 ? -1 : 1;
-   }
-
-  v_ord.resize( v_comm.size() );
-  std::iota( v_ord.begin() , v_ord.end() , Index( 0 ) );
-  std::stable_sort( v_ord.begin() , v_ord.end() ,
-                    [ & ]( Index a , Index b ) {
-                     return( v_dem[ a ] < v_dem[ b ] ); } );
-  v_w.assign( v_comm.size() , 0 );
-  v_wb.assign( v_comm.size() , 0 );
-  }
-
- f_S->generate_abstract_constraints();
- f_S->generate_objective();
-
- if( f_search == 2 ) {
-  f_is = is;
-  new_inner();
+ if( f_search < 2 ) {
+  build_lp( f_lp , S , f_bsc , is );
   return( true );
   }
 
- // t, in T
- auto tv = new std::vector< ColVariable >( 1 );
- f_T->add_static_variable( *tv , "t" );
- f_t = & tv->front();
-
- // s_k + t <= D_k
- f_rows = new std::vector< FRowConstraint >( v_comm.size() );
- for( Index h = 0 ; h < v_comm.size() ; ++h ) {
-  LinearFunction::v_coeff_pair coeffs( 2 );
-  coeffs[ 0 ] = std::make_pair( f_S->get_flow_variable( v_comm[ h ] ,
-                                                        v_slack[ h ] ) ,
-                                double( 1 ) );
-  coeffs[ 1 ] = std::make_pair( f_t , double( 1 ) );
-  auto & row = ( *f_rows )[ h ];
-  row.set_lhs( -Inf< double >() , eNoMod );
-  row.set_rhs( v_dem[ h ] , eNoMod );
-  row.set_function( new LinearFunction( std::move( coeffs ) , 0 ) , eNoMod );
+ // V( t ): the slack arcs cost 1, the hub is uncapacitated and so are the
+ // arcs whose individual capacity is not below the mutual one, which is
+ // redundant
+ const auto & U = mb->get_U();
+ const auto & UT = mb->get_UTot();
+ for( Index k = 0 ; k < S->get_NComm() ; ++k ) {
+  auto mcf = static_cast< MCFBlock * >( S->get_nested_Block( k ) );
+  const auto & Ck = mcf->get_C();
+  for( Index j = 0 ; j < Ck.size() ; ++j ) {
+   if( ! ( std::abs( Ck[ j ] ) < Inf< CNumber >() ) )
+    continue;
+   if( j < m ) {
+    const double u = ( U.size() > k ) && ( U[ k ].size() > j ) ?
+                     U[ k ][ j ] : Inf< FNumber >();
+    if( ( u < Inf< FNumber >() ) && ( u < UT[ j ] ) ) {
+     delete S;
+     throw( std::invalid_argument( "MMCFMaxMinSolver::build: arc " +
+                                   std::to_string( j ) + " has an "
+                                   "individual capacity for commodity " +
+                                   std::to_string( k ) + ", which "
+                                   "intSearch 2 does not handle" ) );
+     }
+    }
+   mcf->chg_ucap( Inf< FNumber >() , j , eNoMod , eNoMod );
+   }
   }
- f_R->add_static_constraint( *f_rows , "Rate" );
+ for( Index h = 0 ; h < v_comm.size() ; ++h )
+  static_cast< MCFBlock * >( S->get_nested_Block( v_comm[ h ] ) )->
+   chg_cost( 1 , v_slack[ h ] , eNoMod , eNoMod );
 
- // d <= t <= max_k D_k, with d = 0 save in the probes: t is bounded for
- // the Lagrangian subproblem of T, and neither bound cuts a level
- auto bv = new std::vector< BoxConstraint >( 1 );
- f_bound = & bv->front();
- f_bound->set_variable( f_t );
- f_bound->set_lhs( 0 , eNoMod );
- f_bound->set_rhs( f_dmax , eNoMod );
- f_T->add_static_constraint( *bv , "Bound" );
+ // the sign of the deficit of an origin, which r( t ) is given with
+ if( ! v_comm.empty() ) {
+  auto mcf = static_cast< MCFBlock * >(
+                                      S->get_nested_Block( v_comm.front() ) );
+  f_sgn = mcf->get_B( v_org.front() ) < 0 ? -1 : 1;
+  }
 
- // min -t
- LinearFunction::v_coeff_pair oc( 1 , std::make_pair( f_t , double( -1 ) ) );
- f_obj.set_function( new LinearFunction( std::move( oc ) , 0 ) , eNoMod );
- f_obj.set_sense( Objective::eMin , eNoMod );
- f_T->set_objective( & f_obj , eNoMod );
+ v_ord.resize( v_comm.size() );
+ std::iota( v_ord.begin() , v_ord.end() , Index( 0 ) );
+ std::stable_sort( v_ord.begin() , v_ord.end() ,
+                   [ & ]( Index a , Index b ) {
+                    return( v_dem[ a ] < v_dem[ b ] ); } );
+ v_w.assign( v_comm.size() , 0 );
+ v_wb.assign( v_comm.size() , 0 );
 
- v_rhs = v_dem;
+ S->generate_abstract_constraints();
+ S->generate_objective();
 
- f_is = is;
- new_inner();
-
+ f_lp.S = S;
+ f_lp.bsc = f_bsc;
+ f_lp.is = is;
+ new_inner( f_lp );
  return( true );
 
  }  // end( MMCFMaxMinSolver::build )
 
 /*--------------------------------------------------------------------------*/
 
-void MMCFMaxMinSolver::new_inner( void )
+void MMCFMaxMinSolver::build_lp( LinearLP & L , MMCFBlock * S ,
+                                 BlockSolverConfig * bsc , Index is )
+{
+ L.S = S;
+ L.R = new AbstractBlock();
+ L.T = new AbstractBlock( L.R );
+ L.R->add_nested_Block( L.T );
+ L.R->add_nested_Block( S );
+
+ S->generate_abstract_constraints();
+ S->generate_objective();
+
+ // t, in T
+ auto tv = new std::vector< ColVariable >( 1 );
+ L.T->add_static_variable( *tv , "t" );
+ L.t = & tv->front();
+
+ // s_k + t <= D_k
+ L.rows = new std::vector< FRowConstraint >( v_comm.size() );
+ for( Index h = 0 ; h < v_comm.size() ; ++h ) {
+  LinearFunction::v_coeff_pair coeffs( 2 );
+  coeffs[ 0 ] = std::make_pair( S->get_flow_variable( v_comm[ h ] ,
+                                                      v_slack[ h ] ) ,
+                                double( 1 ) );
+  coeffs[ 1 ] = std::make_pair( L.t , double( 1 ) );
+  auto & row = ( *L.rows )[ h ];
+  row.set_lhs( -Inf< double >() , eNoMod );
+  row.set_rhs( v_dem[ h ] , eNoMod );
+  row.set_function( new LinearFunction( std::move( coeffs ) , 0 ) , eNoMod );
+  }
+ L.R->add_static_constraint( *L.rows , "Rate" );
+
+ // d <= t <= max_k D_k, with d = 0 save in the probes: t is bounded for
+ // the Lagrangian subproblem of T, and neither bound cuts a level
+ auto bv = new std::vector< BoxConstraint >( 1 );
+ L.bound = & bv->front();
+ L.bound->set_variable( L.t );
+ L.bound->set_lhs( 0 , eNoMod );
+ L.bound->set_rhs( f_dmax , eNoMod );
+ L.T->add_static_constraint( *bv , "Bound" );
+
+ // min -t
+ LinearFunction::v_coeff_pair oc( 1 , std::make_pair( L.t , double( -1 ) ) );
+ L.obj.set_function( new LinearFunction( std::move( oc ) , 0 ) , eNoMod );
+ L.obj.set_sense( Objective::eMin , eNoMod );
+ L.T->set_objective( & L.obj , eNoMod );
+
+ L.rhs = v_dem;
+ const auto & US = S->get_U();
+ L.cap.resize( v_comm.size() );
+ for( Index h = 0 ; h < v_comm.size() ; ++h )
+  L.cap[ h ] = US[ v_comm[ h ] ][ v_slack[ h ] ];
+
+ L.bsc = bsc;
+ L.is = is;
+ new_inner( L );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+bool MMCFMaxMinSolver::build_fallback( void )
+{
+ auto mb = dynamic_cast< MMCFBlock * >( f_Block );
+ const Index is = first_in_factory( f_fb_bsc );
+ if( ( ! mb ) || ( is == Inf< Index >() ) )
+  return( false );
+
+ // a copy of its own: f_lp.S has the costs and the capacities of V( t )
+ auto S = mb->get_slack_copy( 0 );
+ zero_costs( S );
+ build_lp( f_fb , S , f_fb_bsc , is );
+ return( true );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void MMCFMaxMinSolver::new_inner( LinearLP & L )
 {
  // the new one is registered before the old one goes, so that R always has
  // a Solver and keeps sending its Modification
- const auto & names = f_bsc->get_SolverNames();
- const auto & cfgs = f_bsc->get_SolverConfigs();
- auto old = f_inner;
+ const auto & names = L.bsc->get_SolverNames();
+ const auto & cfgs = L.bsc->get_SolverConfigs();
+ auto old = L.inner;
 
  // the ComputeConfig may create Solvers of its own, that the log is passed
  // to
- Block * top = f_R ? static_cast< Block * >( f_R ) : f_S;
- f_inner = Solver::new_Solver( names[ f_is ] );
- if( ( f_is < cfgs.size() ) && cfgs[ f_is ] )
-  f_inner->set_ComputeConfig( cfgs[ f_is ] );
- top->register_Solver( f_inner );
+ Block * top = L.R ? static_cast< Block * >( L.R ) : L.S;
+ L.inner = Solver::new_Solver( names[ L.is ] );
+ if( ( L.is < cfgs.size() ) && cfgs[ L.is ] )
+  L.inner->set_ComputeConfig( cfgs[ L.is ] );
+ top->register_Solver( L.inner );
  if( f_log )
-  f_inner->set_log( f_log );
- f_used = false;
+  L.inner->set_log( f_log );
+ L.used = false;
 
  if( old )
   top->unregister_Solver( old , true );
+
+ // the values that the Newton steps change [see dblNewtonAcc]
+ if( ( & L == & f_lp ) && ( f_search == 2 ) ) {
+  auto get = [ & ]( const std::string & name ) {
+   const auto idx = L.inner->dbl_par_str2idx( name );
+   return( idx == Inf< idx_type >() ? NaN : L.inner->get_dbl_par( idx ) );
+   };
+  f_abs0 = get( "dblAbsAcc" );
+  f_rel0 = get( "dblRelAcc" );
+  f_cut0 = get( "dblUpCutOff" );
+  f_has_gap = ( L.inner->dbl_par_str2idx( "dblCutOffGap" ) !=
+                Inf< idx_type >() );
+  if( f_has_gap )
+   f_gap0 = get( "dblCutOffGap" );
+  }
+ }
+
+/*--------------------------------------------------------------------------*/
+
+void MMCFMaxMinSolver::drop_lp( LinearLP & L )
+{
+ if( L.R ) {
+  L.R->unregister_Solvers( true );
+  delete L.R;  // and the copy, its sub-Block
+  }
+ else
+  if( L.S ) {
+   L.S->unregister_Solvers( true );
+   delete L.S;
+   }
+ L.R = nullptr;
+ L.S = nullptr;
+ L.T = nullptr;
+ L.inner = nullptr;
+ L.t = nullptr;
+ L.rows = nullptr;
+ L.bound = nullptr;
+ L.used = false;
  }
 
 /*--------------------------------------------------------------------------*/
 
 void MMCFMaxMinSolver::drop( void )
 {
- if( f_R ) {
-  f_R->unregister_Solvers( true );
-  delete f_R;  // and the copy, its sub-Block
-  }
- else
-  if( f_S ) {
-   f_S->unregister_Solvers( true );
-   delete f_S;
-   }
- f_R = nullptr;
- f_S = nullptr;
- f_T = nullptr;
- f_inner = nullptr;
- f_t = nullptr;
- f_rows = nullptr;
- f_bound = nullptr;
+ drop_lp( f_lp );
+ drop_lp( f_fb );
+ f_xlp = nullptr;
  f_stale = true;
  f_has_x = false;
  }
 
 /*--------------------------------------------------------------------------*/
 
-void MMCFMaxMinSolver::set_state( Index h , double rhs , double cap )
+void MMCFMaxMinSolver::set_state( LinearLP & L , Index h , double rhs ,
+                                  double cap )
 {
- if( v_rhs[ h ] != rhs ) {
-  ( *f_rows )[ h ].set_rhs( rhs );
-  v_rhs[ h ] = rhs;
+ if( L.rhs[ h ] != rhs ) {
+  ( *L.rows )[ h ].set_rhs( rhs );
+  L.rhs[ h ] = rhs;
   }
- if( v_cap[ h ] != cap ) {
+ if( L.cap[ h ] != cap ) {
   // both Modification: a :MILPSolver of R reads the abstract
   // representation, an MCFSolver of the MCFBlock (a component of a
   // Lagrangian Solver) the physical one
-  auto mcf = static_cast< MCFBlock * >( f_S->get_nested_Block( v_comm[ h ] ) );
+  auto mcf = static_cast< MCFBlock * >( L.S->get_nested_Block( v_comm[ h ] ) );
   mcf->chg_ucap( cap , v_slack[ h ] , eModBlck , eModBlck );
-  v_cap[ h ] = cap;
+  L.cap[ h ] = cap;
   }
  }
 
 /*--------------------------------------------------------------------------*/
 
-int MMCFMaxMinSolver::solve( void )
+void MMCFMaxMinSolver::set_inner_par( const std::string & name ,
+                                      double value )
 {
- if( f_scratch && f_used )
-  new_inner();
- f_used = true;
+ const auto idx = f_lp.inner->dbl_par_str2idx( name );
+ if( idx != Inf< idx_type >() )
+  f_lp.inner->set_par( idx , value );
+ }
 
- const int st = f_inner->compute();
+/*--------------------------------------------------------------------------*/
+
+void MMCFMaxMinSolver::restore_inner( void )
+{
+ if( ( f_nacc <= 0 ) && ( f_nsigma <= 0 ) )
+  return;
+ if( ! f_lp.inner )
+  return;
+ if( ! std::isnan( f_abs0 ) )
+  set_inner_par( "dblAbsAcc" , f_abs0 );
+ if( ! std::isnan( f_rel0 ) )
+  set_inner_par( "dblRelAcc" , f_rel0 );
+ if( ! std::isnan( f_cut0 ) )
+  set_inner_par( "dblUpCutOff" , f_cut0 );
+ if( f_has_gap )
+  set_inner_par( "dblCutOffGap" , f_gap0 );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+int MMCFMaxMinSolver::solve( LinearLP & L , double acc , double cut ,
+                             double gap )
+{
+ if( f_scratch && L.used )
+  new_inner( L );
+ L.used = true;
+
+ // the values of this Newton step, after a new inner Solver, if any
+ if( ! std::isnan( acc ) ) {
+  set_inner_par( "dblAbsAcc" , acc );
+  set_inner_par( "dblRelAcc" , std::min( acc , 0.1 ) );
+  }
+ if( ! std::isnan( cut ) )
+  set_inner_par( "dblUpCutOff" , cut );
+ if( ( ! std::isnan( gap ) ) && f_has_gap )
+  set_inner_par( "dblCutOffGap" , gap );
+
+ const int st = L.inner->compute();
  ++f_nlp;
- f_iter += f_inner->get_elapsed_iterations();
+ f_iter += L.inner->get_elapsed_iterations();
 
+ const bool newton = ( f_search == 2 ) && ( & L == & f_lp );
  if( ( ( ( st >= kOK ) && ( st < kError ) ) ||
-       ( ( f_search == 2 ) && ( st == kLowPrecision ) ) ) &&
-     f_inner->has_var_solution() ) {
-  f_inner->get_var_solution();
+       ( newton && ( st == kLowPrecision ) ) ) &&
+     L.inner->has_var_solution() ) {
+  L.inner->get_var_solution();
   f_has_x = true;
+  f_xlp = & L;
   }
 
- if( f_log && ( f_verb > 0 ) && ( f_search < 2 ) )
+ if( f_log && ( f_verb > 0 ) && ( ! newton ) )
   *f_log << "MMCFMaxMinSolver: LP " << std::setw( 5 ) << f_nlp
          << " status " << std::setw( 3 ) << st << " t "
-         << std::setprecision( 12 ) << - f_inner->get_lb() << " gap "
-         << std::setprecision( 3 ) << f_inner->get_ub() - f_inner->get_lb()
+         << std::setprecision( 12 ) << - L.inner->get_lb() << " gap "
+         << std::setprecision( 3 ) << L.inner->get_ub() - L.inner->get_lb()
          << " free " << f_nfree << std::endl;
 
  return( st );
@@ -521,18 +734,15 @@ int MMCFMaxMinSolver::solve( void )
 
 /*--------------------------------------------------------------------------*/
 
-bool MMCFMaxMinSolver::linear_step( void )
+bool MMCFMaxMinSolver::accepted( LinearLP & L , int st )
 {
- f_bound->set_lhs( 0 );
-
- const int st = solve();
  // a solution short of the required accuracy (e.g., of a bundle that
  // stalls) is used only if the bounds of the inner Solver certify its
  // value: otherwise it may be far from P_i, and freezing at it would make
  // the next LP empty
  if( st == kLowPrecision ) {
-  const auto lb = f_inner->get_lb();
-  const auto ub = f_inner->get_ub();
+  const auto lb = L.inner->get_lb();
+  const auto ub = L.inner->get_ub();
   if( ! ( std::isfinite( lb ) && std::isfinite( ub ) &&
           ( ub - lb <= f_lvl_tol * std::max( 1.0 , std::abs( lb ) ) ) ) ) {
    if( f_log && ( f_verb > 0 ) )
@@ -540,34 +750,27 @@ bool MMCFMaxMinSolver::linear_step( void )
            << " , " << ub << "]" << std::endl;
    return( false );
    }
+  return( true );
   }
- else
-  if( ( st < kOK ) || ( st >= kError ) )
-   return( false );
+ return( ( st >= kOK ) && ( st < kError ) );
+ }
 
- auto cda = dynamic_cast< CDASolver * >( f_inner );
- if( ! cda )
-  throw( std::logic_error( "MMCFMaxMinSolver::linear_step: the inner "
-                           "Solver gives no dual values" ) );
- if( ! cda->has_dual_solution() )
-  return( false );
- cda->get_dual_solution();
+/*--------------------------------------------------------------------------*/
 
- // the value of P_i, a lower bound of -t also for a Lagrangian Solver,
- // whose primal t is a convex combination
- const double t = - f_inner->get_lb();
- v_level.push_back( t );
-
+void MMCFMaxMinSolver::freeze_by_duals( LinearLP & L , double t ,
+                                        bool force )
+{
  // freeze the rows of U with a nonzero dual, or the largest one
  auto freeze = [ & ]( Index h ) {
   const double r = std::min( t , v_dem[ h ] );
   if( f_log && ( f_verb > 1 ) )
    *f_log << "MMCFMaxMinSolver: freeze " << h << " at " << r
-          << " dual " << ( *f_rows )[ h ].get_dual() << std::endl;
+          << " dual " << ( *L.rows )[ h ].get_dual() << std::endl;
   v_rate[ h ] = r;
   v_free[ h ] = false;
   --f_nfree;
-  set_state( h , v_dem[ h ] + f_dmax , std::max( 0.0 , v_dem[ h ] - r ) );
+  set_state( L , h , v_dem[ h ] + f_dmax ,
+             std::max( 0.0 , v_dem[ h ] - r ) );
   };
 
  Index hmax = Inf< Index >();
@@ -576,7 +779,7 @@ bool MMCFMaxMinSolver::linear_step( void )
  for( Index h = 0 ; h < v_comm.size() ; ++h ) {
   if( ! v_free[ h ] )
    continue;
-  const double d = std::abs( ( *f_rows )[ h ].get_dual() );
+  const double d = std::abs( ( *L.rows )[ h ].get_dual() );
   if( d > dmax ) {
    dmax = d;
    hmax = h;
@@ -586,9 +789,60 @@ bool MMCFMaxMinSolver::linear_step( void )
    any = true;
    }
   }
- if( ( ! any ) && ( hmax < v_comm.size() ) )
+ if( force && ( ! any ) && ( hmax < v_comm.size() ) )
   freeze( hmax );
+ }
 
+/*--------------------------------------------------------------------------*/
+
+double MMCFMaxMinSolver::lp_level( LinearLP & L , const Vec_double & rate ,
+                                   const std::vector< bool > & fixed ,
+                                   int & st )
+{
+ // the fixed pairs routed at least at their rate, as frozen by
+ // linear_step(), the others back in U, as at the beginning of compute()
+ for( Index h = 0 ; h < v_comm.size() ; ++h )
+  if( fixed[ h ] )
+   set_state( L , h , v_dem[ h ] + f_dmax ,
+              std::max( 0.0 , v_dem[ h ] - rate[ h ] ) );
+  else
+   set_state( L , h , v_dem[ h ] , v_dem[ h ] );
+ L.bound->set_lhs( 0 );
+
+ st = solve( L );
+ if( st == kInfeasible )
+  return( -Inf< double >() );
+ if( ! accepted( L , st ) )
+  return( NaN );
+ return( - L.inner->get_lb() );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+bool MMCFMaxMinSolver::linear_step( void )
+{
+ f_lp.bound->set_lhs( 0 );
+
+ const int st = solve( f_lp );
+ if( ! accepted( f_lp , st ) )
+  return( false );
+
+ auto cda = dynamic_cast< CDASolver * >( f_lp.inner );
+ if( ! cda )
+  throw( std::logic_error( "MMCFMaxMinSolver::linear_step: the inner "
+                           "Solver gives no dual values" ) );
+ if( ! cda->has_dual_solution() )
+  return( false );
+ cda->get_dual_solution();
+
+ // the value of P_i, a lower bound of -t also for a Lagrangian Solver,
+ // whose primal t is a convex combination
+ const double t = - f_lp.inner->get_lb();
+ v_level.push_back( t );
+ v_gap.push_back( 0 );
+ v_closing.push_back( eClosed );
+
+ freeze_by_duals( f_lp , t );
  return( true );
  }
 
@@ -605,18 +859,18 @@ bool MMCFMaxMinSolver::search_phase( void )
   for( Index h = 0 ; h < v_comm.size() ; ++h )
    if( v_free[ h ] ) {
     if( v_dem[ h ] < d )
-     set_state( h , v_dem[ h ] + f_dmax , 0 );
+     set_state( f_lp , h , v_dem[ h ] + f_dmax , 0 );
     else
-     set_state( h , v_dem[ h ] , v_dem[ h ] );
+     set_state( f_lp , h , v_dem[ h ] , v_dem[ h ] );
     }
-  f_bound->set_lhs( d );
-  const int st = solve();
+  f_lp.bound->set_lhs( d );
+  const int st = solve( f_lp );
   if( ( st == kInfeasible ) || ( st == kUnbounded ) )
    return( 0 );
   if( ( st < kOK ) || ( st >= kError ) )
    return( -1 );
   // a lower bound above -d proves that t >= d cannot hold
-  if( - f_inner->get_lb() < d - f_tol * std::max( 1.0 , d ) )
+  if( - f_lp.inner->get_lb() < d - f_tol * std::max( 1.0 , d ) )
    return( 0 );
   return( 1 );
   };
@@ -663,12 +917,12 @@ bool MMCFMaxMinSolver::search_phase( void )
     v_rate[ h ] = v_dem[ h ];
     v_free[ h ] = false;
     --f_nfree;
-    set_state( h , v_dem[ h ] + f_dmax , 0 );
+    set_state( f_lp , h , v_dem[ h ] + f_dmax , 0 );
     }
    else
-    set_state( h , v_dem[ h ] , v_dem[ h ] );
+    set_state( f_lp , h , v_dem[ h ] , v_dem[ h ] );
    }
- f_bound->set_lhs( 0 );
+ f_lp.bound->set_lhs( 0 );
  f_feas = feas;
 
  return( true );
@@ -680,7 +934,7 @@ bool MMCFMaxMinSolver::search_phase( void )
 void MMCFMaxMinSolver::set_deficits( double t )
 {
  // the rows of a commodity are contiguous [see build()]
- const Index nn = f_S->get_NNodes();
+ const Index nn = f_lp.S->get_NNodes();
  std::vector< double > b( nn );
  for( Index h = 0 ; h < v_comm.size() ; ) {
   const Index k = v_comm[ h ];
@@ -691,7 +945,7 @@ void MMCFMaxMinSolver::set_deficits( double t )
    b[ v_dst[ h ] ] -= f_sgn * r;
    }
 
-  auto mcf = static_cast< MCFBlock * >( f_S->get_nested_Block( k ) );
+  auto mcf = static_cast< MCFBlock * >( f_lp.S->get_nested_Block( k ) );
   Index i = 0;
   while( ( i < nn ) && ( mcf->get_B( i ) == b[ i ] ) )
    ++i;
@@ -708,11 +962,11 @@ void MMCFMaxMinSolver::read_prices( void )
 {
  // mu: the duals of the mutual capacity constraints, which only the
  // original arcs have
- const auto & UT = f_S->get_UTot();
+ const auto & UT = f_lp.S->get_UTot();
  f_kmu = 0;
  for( Index j = 0 ; j < UT.size() ; ++j )
   if( UT[ j ] < Inf< FNumber >() )
-   if( auto c = f_S->get_mutual_constraint( j ) )
+   if( auto c = f_lp.S->get_mutual_constraint( j ) )
     f_kmu += UT[ j ] * std::abs( c->get_dual() );
 
  // the potentials of the MCFBlock, whose arcs go from the destinations to
@@ -720,7 +974,8 @@ void MMCFMaxMinSolver::read_prices( void )
  // difference is at most the distance with lengths mu, and at most 1 along
  // the hub
  for( Index h = 0 ; h < v_comm.size() ; ++h ) {
-  auto mcf = static_cast< MCFBlock * >( f_S->get_nested_Block( v_comm[ h ] ) );
+  auto mcf = static_cast< MCFBlock * >(
+                                   f_lp.S->get_nested_Block( v_comm[ h ] ) );
   const double w = f_sgn * ( mcf->get_pi( v_org[ h ] ) -
                              mcf->get_pi( v_dst[ h ] ) );
   v_w[ h ] = ( w > 0 ) ? std::min( 1.0 , w ) : 0;
@@ -765,6 +1020,34 @@ double MMCFMaxMinSolver::ell_eps( const Vec_double & w , double kmu ) const
 
 /*--------------------------------------------------------------------------*/
 
+double MMCFMaxMinSolver::comp_acc( void ) const
+{
+ auto acc = []( const Solver * s ) {
+  const auto idx = s->dbl_par_str2idx( "dblRelAcc" );
+  if( idx == Inf< idx_type >() )
+   return( 0.0 );
+  const double a = s->get_dbl_par( idx );
+  return( ( a > 0 ) ? a : 0.0 );  // NaN gives 0
+  };
+
+ // the Solvers of the components, in the whole tree below the slack copy
+ double c = 0;
+ std::vector< const Block * > stack( f_lp.S->get_nested_Blocks().begin() ,
+                                     f_lp.S->get_nested_Blocks().end() );
+ while( ! stack.empty() ) {
+  auto b = stack.back();
+  stack.pop_back();
+  for( auto s : b->get_registered_solvers() )
+   c = std::max( c , acc( s ) );
+  for( auto n : b->get_nested_Blocks() )
+   stack.push_back( n );
+  }
+
+ return( ( f_rel0 > 0 ? f_rel0 : 0.0 ) + c );
+ }
+
+/*--------------------------------------------------------------------------*/
+
 double MMCFMaxMinSolver::root( const Vec_double & w , double kmu ) const
 {
  // ell( t ) = acc + rem t between two consecutive demands of U
@@ -796,15 +1079,15 @@ double MMCFMaxMinSolver::root( const Vec_double & w , double kmu ) const
 double MMCFMaxMinSolver::primal_lo( double t )
 {
  // rho, the largest ratio between the load of an arc and its capacity
- const auto & UT = f_S->get_UTot();
- const Index nk = f_S->get_NComm();
+ const auto & UT = f_lp.S->get_UTot();
+ const Index nk = f_lp.S->get_NComm();
  f_rho = 1;
  for( Index j = 0 ; j < UT.size() ; ++j ) {
   if( ! ( UT[ j ] < Inf< FNumber >() ) )
    continue;
   double load = 0;
   for( Index k = 0 ; k < nk ; ++k )
-   if( auto x = f_S->get_flow_variable( k , j ) )
+   if( auto x = f_lp.S->get_flow_variable( k , j ) )
     load += x->get_value();
   f_rho = std::max( f_rho , load / UT[ j ] );
   }
@@ -814,7 +1097,7 @@ double MMCFMaxMinSolver::primal_lo( double t )
  double tl = t;
  for( Index h = 0 ; h < v_comm.size() ; ++h ) {
   const double r = v_free[ h ] ? std::min( t , v_dem[ h ] ) : v_rate[ h ];
-  auto x = f_S->get_flow_variable( v_comm[ h ] , v_slack[ h ] );
+  auto x = f_lp.S->get_flow_variable( v_comm[ h ] , v_slack[ h ] );
   const double g = ( r - ( x ? x->get_value() : 0 ) ) / f_rho;
   if( g >= r - f_lvl_tol * std::max( 1.0 , r ) )
    continue;
@@ -828,39 +1111,327 @@ double MMCFMaxMinSolver::primal_lo( double t )
 
 /*--------------------------------------------------------------------------*/
 
+void MMCFMaxMinSolver::archive_certificate( void )
+{
+ if( f_narch <= 0 )
+  return;
+ if( v_arch_w.size() < Index( f_narch ) ) {
+  v_arch_w.push_back( v_w );
+  v_arch_kmu.push_back( f_kmu );
+  return;
+  }
+ if( f_arch_next >= v_arch_w.size() )
+  f_arch_next = 0;
+ v_arch_w[ f_arch_next ] = v_w;
+ v_arch_kmu[ f_arch_next ] = f_kmu;
+ ++f_arch_next;
+ }
+
+/*--------------------------------------------------------------------------*/
+
+Index MMCFMaxMinSolver::freeze_newton( double t_lo , double dbound ,
+                                       bool apply )
+{
+ auto freeze = [ & ]( Index h , double r , double g ) {
+  if( f_log && ( f_verb > 1 ) )
+   *f_log << "MMCFMaxMinSolver: freeze " << h << " at " << r << " bound "
+          << g << std::endl;
+  v_rate[ h ] = r;
+  v_free[ h ] = false;
+  --f_nfree;
+  };
+
+ // the commodities of U whose demand is at most dbound get it
+ Index n = 0;
+ for( Index h = 0 ; h < v_comm.size() ; ++h )
+  if( v_free[ h ] && ( v_dem[ h ] <= dbound ) ) {
+   ++n;
+   if( apply )
+    freeze( h , v_dem[ h ] , 0 );
+   }
+ if( ( n && ( ! apply ) ) || ( ! f_nfree ) )
+  return( n );
+
+ // the others: sigma_k <= t_lo + ( B - t_lo C ) / w_k with the multipliers
+ // of a certificate, B - t_lo C being -ell( t_lo ) >= 0 up to the rounding,
+ // and k is frozen at t_lo if this is within dblFreezeTol for any of them:
+ // that of t_hi, and those kept whose root is not below t_lo
+ const double tol = f_tol * std::max( 1.0 , t_lo );
+ Vec_double bnd( v_comm.size() , Inf< double >() );
+ auto use = [ & ]( const Vec_double & w , double kmu ) {
+  double B = kmu;
+  double C = 0;
+  for( Index h = 0 ; h < v_comm.size() ; ++h )
+   if( v_free[ h ] )
+    C += w[ h ];
+   else
+    B -= v_rate[ h ] * w[ h ];
+  const double gap = std::max( B - t_lo * C , 0.0 ) +
+                     1e-12 * std::max( 1.0 , kmu );
+  for( Index h = 0 ; h < v_comm.size() ; ++h )
+   if( v_free[ h ] && ( w[ h ] > 0 ) && ( gap <= tol * w[ h ] ) )
+    bnd[ h ] = std::min( bnd[ h ] , gap / w[ h ] );
+  };
+
+ if( f_best )
+  use( v_wb , f_kmub );
+ for( Index c = 0 ; c < v_arch_w.size() ; ++c ) {
+  if( ell( t_lo , v_arch_w[ c ] , v_arch_kmu[ c ] ) >
+      ell_eps( v_arch_w[ c ] , v_arch_kmu[ c ] ) ) {
+   if( apply && f_log && ( f_verb > 0 ) )
+    *f_log << "MMCFMaxMinSolver: kept certificate " << c << " has its "
+           << "root below t_lo " << t_lo << ", not used" << std::endl;
+   continue;
+   }
+  use( v_arch_w[ c ] , v_arch_kmu[ c ] );
+  }
+
+ for( Index h = 0 ; h < v_comm.size() ; ++h )
+  if( v_free[ h ] && ( bnd[ h ] < Inf< double >() ) ) {
+   ++n;
+   if( apply )
+    freeze( h , t_lo , bnd[ h ] );
+   }
+
+ return( n );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+bool MMCFMaxMinSolver::newton_forced( double t_lo , double t_hi )
+{
+ push_level( t_lo , t_hi - t_lo , eForced );
+ f_forced = true;
+ const Index nfree = f_nfree;
+
+ if( f_log && ( f_verb > 0 ) )
+  *f_log << "MMCFMaxMinSolver: level closed at t_lo " << t_lo << " (t_hi "
+         << t_hi << ")" << std::endl;
+
+ // at their demand those with D_h <= t_lo, the others by the rule of
+ // dblFreezeTol, or at least the one of largest weight of the certificate
+ // of t_hi
+ freeze_newton( t_lo , t_lo , true );
+ if( ( f_nfree == nfree ) && f_best ) {
+  Index hmax = Inf< Index >();
+  double wmax = 0;
+  for( Index h = 0 ; h < v_comm.size() ; ++h )
+   if( v_free[ h ] && ( v_wb[ h ] > wmax ) ) {
+    wmax = v_wb[ h ];
+    hmax = h;
+    }
+  if( hmax < v_comm.size() ) {
+   if( f_log && ( f_verb > 1 ) )
+    *f_log << "MMCFMaxMinSolver: freeze " << hmax << " at " << t_lo
+           << " weight " << wmax << std::endl;
+   v_rate[ hmax ] = t_lo;
+   v_free[ hmax ] = false;
+   --f_nfree;
+   }
+  }
+
+ return( nfree_check( nfree ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+bool MMCFMaxMinSolver::newton_fallback( double t_lo , double t_hi )
+{
+ if( ! f_fb_bsc ) {
+  if( f_log && ( f_verb > 0 ) )
+   *f_log << "MMCFMaxMinSolver: intNewtonClose 2 with no strFallbackBSC, "
+          << "level closed at t_lo" << std::endl;
+  return( newton_forced( t_lo , t_hi ) );
+  }
+ if( ( ! f_fb.R ) && ( ! build_fallback() ) ) {
+  if( f_log && ( f_verb > 0 ) )
+   *f_log << "MMCFMaxMinSolver: no Solver of strFallbackBSC in this build, "
+          << "level closed at t_lo" << std::endl;
+  return( newton_forced( t_lo , t_hi ) );
+  }
+
+ // the max-min value of the free pairs given the frozen ones at their
+ // rates, or at those lowered by the losses that primal_lo() forgives
+ std::vector< bool > fixed( v_comm.size() );
+ for( Index h = 0 ; h < v_comm.size() ; ++h )
+  fixed[ h ] = ! v_free[ h ];
+ int st;
+ double ts = lp_level( f_fb , v_rate , fixed , st );
+ bool relaxed = false;
+ if( ts == -Inf< double >() ) {
+  Vec_double rr( v_rate );
+  for( Index h = 0 ; h < v_comm.size() ; ++h )
+   if( fixed[ h ] )
+    rr[ h ] = std::max( 0.0 , rr[ h ] - f_lvl_tol *
+                        std::max( 1.0 , rr[ h ] ) );
+  ts = lp_level( f_fb , rr , fixed , st );
+  relaxed = true;
+  }
+ if( ! std::isfinite( ts ) ) {
+  if( f_log && ( f_verb > 0 ) )
+   *f_log << "MMCFMaxMinSolver: fallback LP status " << st << " value "
+          << ts << ( relaxed ? " relaxed" : "" ) << std::endl;
+  return( false );
+  }
+
+ auto cda = dynamic_cast< CDASolver * >( f_fb.inner );
+ if( ! cda )
+  throw( std::logic_error( "MMCFMaxMinSolver::newton_fallback: the Solver "
+                           "of strFallbackBSC gives no dual values" ) );
+ if( ! cda->has_dual_solution() )
+  return( false );
+ cda->get_dual_solution();
+
+ push_level( ts , 0 , relaxed ? eFallbackRelaxed : eFallback );
+ const Index nfree = f_nfree;
+
+ // the free pairs with D_h <= t* are at their demand, as t <= D_h holds
+ // for each of them, the others are frozen by the duals of their rows,
+ // which may all be 0 if the demands alone bound t*
+ for( Index h = 0 ; h < v_comm.size() ; ++h )
+  if( v_free[ h ] && ( v_dem[ h ] <= ts * ( 1 + 1e-9 ) ) ) {
+   v_rate[ h ] = v_dem[ h ];
+   v_free[ h ] = false;
+   --f_nfree;
+   }
+ const Index ndem = nfree - f_nfree;
+ if( f_nfree )
+  freeze_by_duals( f_fb , ts , ndem == 0 );
+
+ if( f_log && ( f_verb > 0 ) )
+  *f_log << "MMCFMaxMinSolver: fallback LP t " << std::setprecision( 12 )
+         << ts << " (t_lo " << t_lo << " t_hi " << t_hi << ") demand "
+         << ndem << " at t " << nfree - f_nfree - ndem
+         << ( relaxed ? " relaxed" : "" ) << std::endl;
+
+ return( nfree_check( nfree ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
 bool MMCFMaxMinSolver::newton_level( void )
 {
- // the start: the largest demand of U, or the root of the multipliers of
- // the previous level if lower
+ // the start: the largest demand of U, or the lowest root of the
+ // multipliers of the previous level and of those kept, if lower
  double dU = 0;
  for( Index h = 0 ; h < v_comm.size() ; ++h )
   if( v_free[ h ] )
    dU = std::max( dU , v_dem[ h ] );
 
  double t = dU;
+ // a root not above the previous level is the rounding of multipliers
+ // that price no commodity of U, which could certify nothing new
+ const double thr = f_tlo + f_lvl_tol * std::max( 1.0 , f_tlo );
  if( f_best ) {
-  // a root not above the previous level is the rounding of multipliers
-  // that price no commodity of U, which could certify nothing new
   const double r = root( v_wb , f_kmub );
-  if( ( r < t ) && ( r > f_tlo + f_lvl_tol * std::max( 1.0 , f_tlo ) ) )
+  if( ( r < t ) && ( r > thr ) )
    t = r;
   else
    f_best = false;
   }
+ for( Index c = 0 ; c < v_arch_w.size() ; ++c ) {
+  const double r = root( v_arch_w[ c ] , v_arch_kmu[ c ] );
+  if( ( r < t ) && ( r > thr ) ) {
+   t = r;
+   v_wb = v_arch_w[ c ];
+   f_kmub = v_arch_kmu[ c ];
+   f_best = true;
+   }
+  }
  double t_hi = t;
  double t_lo = std::min( f_tlo , t );
 
- auto cda = dynamic_cast< CDASolver * >( f_inner );
+ auto cda = dynamic_cast< CDASolver * >( f_lp.inner );
  if( ! cda )
   throw( std::logic_error( "MMCFMaxMinSolver::newton_level: the inner "
                            "Solver gives no dual values" ) );
 
+ // the inexact steps, the bilateral test of the certificates, the closing
+ // and the resumption of a level [see dblNewtonAcc, dblNewtonSigma,
+ // intNewtonArchive, intNewtonRetry, intNewtonBisect, intNewtonClose]
+ const bool bilateral = ( f_narch > 0 ) || ( f_nsigma > 0 );
+ const bool resume = ( f_nretry > 0 ) || ( f_nbisect > 0 ) ||
+                     ( f_nclose > 0 );
+ int retry = f_nretry;
+ int bisect = f_nbisect;
+ double alpha = f_nacc;
+ bool tightened = false;
+ bool closing = false;
+ const double eps0 = std::min( f_abs0 , f_rel0 );
+
+ // the sum of the demands of U and of the rates of the frozen pairs
+ double sumd = 0;
+ for( Index h = 0 ; h < v_comm.size() ; ++h )
+  sumd += v_free[ h ] ? v_dem[ h ] : v_rate[ h ];
+ const double Lj = 2e-9 * std::max( 1.0 , 2 * sumd );
+ const double g = ( f_nsigma > 0 ) ? ( 1 - f_nsigma ) / f_nsigma : NaN;
+
+ // the level is closed at t_lo by Newton (true), it fails (false), or
+ // it is closed by intNewtonClose (the return value of that)
+ enum { eGoOn , eClose , eFail , eSpent } how = eGoOn;
+
  for( ; ; ) {
   set_deficits( t );
+
+  // the accuracy, the cutoff and the margin of this step
+  double acc = NaN;
+  double cut = NaN;
+  double gap = NaN;
+  if( ( f_nacc > 0 ) || ( f_nsigma > 0 ) ) {
+   double C = 0;
+   double wmax = 0;
+   if( f_best )
+    for( Index h = 0 ; h < v_comm.size() ; ++h )
+     if( v_free[ h ] ) {
+      C += v_wb[ h ];
+      wmax = std::max( wmax , v_wb[ h ] );
+      }
+   if( C < 1e-9 ) {
+    C = f_nfree;
+    wmax = 1;
+    }
+   const double M = std::max( 1.0 , t );
+   if( f_nacc > 0 )
+    acc = closing ?
+          std::max( alpha * std::min( f_lvl_tol , f_tol * wmax / C ) * M * C ,
+                    eps0 ) :
+          std::max( alpha * f_lvl_tol * M * C , eps0 );
+   if( f_nsigma > 0 ) {
+    if( closing )
+     cut = Inf< double >();
+    else
+     if( f_ncut == 0 ) {
+      cut = Lj;
+      gap = g;
+      }
+     else {
+      // the rule (c): no cutoff before the first certificate, then
+      // 0.1 ( t - t_lo ) C if above the accuracy and the rounding
+      double sr = 0;
+      for( Index h = 0 ; h < v_comm.size() ; ++h )
+       sr += v_free[ h ] ? std::min( t , v_dem[ h ] ) : v_rate[ h ];
+      const double cj = 0.1 * ( t - t_lo ) * C;
+      const double e = std::isnan( acc ) ? eps0 : acc;
+      cut = ( f_best && ( cj > e + 2e-9 * std::max( 1.0 , sr ) ) ) ?
+            cj : Inf< double >();
+      gap = Inf< double >();
+      }
+    }
+   }
+
   // any multipliers give a valid bound, and any primal solution, scaled,
   // a valid level: a step short of the accuracy (as a bundle near t^*,
   // where V( t ) = 0 has no relative accuracy) is used anyway
-  const int st = solve();
+  int st = solve( f_lp , acc , cut , gap );
+  if( ( st == kCutOff ) && ( ! cda->has_dual_solution() ) &&
+      ( cut < Inf< double >() ) ) {
+   // the same step with no cutoff, which can stop only once
+   if( f_log && ( f_verb > 0 ) )
+    *f_log << "MMCFMaxMinSolver: Newton step at t " << t << " stopped at "
+           << "the cutoff with no dual solution, repeated without"
+           << std::endl;
+   st = solve( f_lp , acc , Inf< double >() , gap );
+   }
   const bool used = ( ( st >= kOK ) && ( st < kError ) ) ||
                     ( st == kLowPrecision );
   if( ( ! used ) || ( ! cda->has_dual_solution() ) ) {
@@ -873,39 +1444,113 @@ bool MMCFMaxMinSolver::newton_level( void )
   cda->get_dual_solution();
   read_prices();
 
+  const double t_hi0 = t_hi;
+  const double t_lo0 = t_lo;
+
   // ell( t ) > 0 proves t > t^*, and its root is an upper bound
   // (a root below the previous level, which t^* cannot be, is the
-  // rounding of multipliers that price nothing of U)
-  if( ell( t , v_w , f_kmu ) > ell_eps( v_w , f_kmu ) ) {
-   const double r = root( v_w , f_kmu );
-   if( ( r < t_hi ) &&
-       ( r >= f_tlo - f_lvl_tol * std::max( 1.0 , f_tlo ) ) ) {
-    t_hi = r;
-    v_wb = v_w;
-    f_kmub = f_kmu;
-    f_best = true;
+  // rounding of multipliers that price nothing of U); with the bilateral
+  // test, ell( t ) has to agree with the dual value of the inner Solver,
+  // both being at the same multipliers
+  const double l = ell( t , v_w , f_kmu );
+  const double le = ell_eps( v_w , f_kmu );
+  if( l > le ) {
+   bool ok = true;
+   if( bilateral ) {
+    const double lb = f_lp.inner->get_lb();
+    const double tol = 4 * le + comp_acc() * ( le / 1e-9 );
+    if( ! ( std::abs( l - lb ) <= tol ) ) {
+     ok = false;
+     ++f_rejected;
+     if( f_log )
+      *f_log << "MMCFMaxMinSolver: certificate rejected at t "
+             << std::setprecision( 12 ) << t << ", ell " << l
+             << " dual value " << lb << ", tolerance " << tol
+             << std::endl;
+     }
+    }
+   if( ok ) {
+    archive_certificate();
+    const double r = root( v_w , f_kmu );
+    if( ( r < t_hi ) &&
+        ( r >= f_tlo - f_lvl_tol * std::max( 1.0 , f_tlo ) ) ) {
+     t_hi = r;
+     v_wb = v_w;
+     f_kmub = f_kmu;
+     f_best = true;
+     }
     }
    }
 
   // the primal solution, if any, is a lower bound
-  if( f_inner->has_var_solution() )
+  if( f_lp.inner->has_var_solution() )
    t_lo = std::max( t_lo , primal_lo( t ) );
   t_lo = std::min( t_lo , t_hi );
 
   if( f_log && ( f_verb > 0 ) )
    *f_log << "MMCFMaxMinSolver: Newton " << std::setw( 5 ) << f_nlp
           << " status " << std::setw( 3 ) << st << " t "
-          << std::setprecision( 12 ) << t << " V >= " << f_inner->get_lb()
-          << " t_hi " << t_hi << " t_lo " << t_lo << " rho "
-          << std::setprecision( 6 ) << f_rho << " free " << f_nfree
-          << std::endl;
+          << std::setprecision( 12 ) << t << " V >= "
+          << f_lp.inner->get_lb() << " t_hi " << t_hi << " t_lo " << t_lo
+          << " rho " << std::setprecision( 6 ) << f_rho << " free "
+          << f_nfree << std::endl;
 
-  if( t_hi - t_lo <= f_lvl_tol * std::max( 1.0 , t_lo ) )
+  if( t_hi - t_lo <= f_lvl_tol * std::max( 1.0 , t_lo ) ) {
+   // closed, unless no pair of U would be frozen: then a closing step at
+   // t_hi, or a bisection, if the budgets allow
+   if( ( ! resume ) || freeze_newton( t_lo , t_hi , false ) ) {
+    how = eClose;
+    break;
+    }
+   if( retry > 0 ) {
+    --retry;
+    closing = true;
+    t = t_hi;
+    continue;
+    }
+   closing = false;
+   if( bisect > 0 ) {
+    --bisect;
+    t = ( t_lo + t_hi ) / 2;
+    continue;
+    }
+   how = f_nclose ? eSpent : eClose;
    break;
+   }
+  closing = false;
 
   // no progress: the multipliers of the inner Solver cannot tell t from
   // t^*, and the primal solution cannot certify it
-  if( ! ( t_hi < t - 1e-12 * std::max( 1.0 , t ) ) ) {
+  const bool progress = resume ?
+   ( ( t_hi < t_hi0 - 1e-12 * std::max( 1.0 , t_hi0 ) ) ||
+     ( t_lo > t_lo0 + 1e-12 * std::max( 1.0 , t_lo0 ) ) ) :
+   ( t_hi < t - 1e-12 * std::max( 1.0 , t ) );
+  if( ! progress ) {
+   if( resume ) {
+    // the same step again if the inner Solver was stopped, or once with
+    // a tighter accuracy if it was optimal, else a bisection
+    if( ( retry > 0 ) && ( ( st == kStopIter ) || ( st == kStopTime ) ||
+                           ( st == kLowPrecision ) ) ) {
+     --retry;
+     continue;
+     }
+    if( ( retry > 0 ) && ( st == kOK ) && ( ! tightened ) &&
+        ( f_nacc > 0 ) ) {
+     --retry;
+     alpha /= 100;
+     tightened = true;
+     continue;
+     }
+    if( bisect > 0 ) {
+     --bisect;
+     t = ( t_lo + t_hi ) / 2;
+     continue;
+     }
+    if( f_nclose ) {
+     how = eSpent;
+     break;
+     }
+    }
    if( f_log && ( f_verb > 0 ) )
     *f_log << "MMCFMaxMinSolver: uncertified level, bounds [" << t_lo
            << " , " << t_hi << "]" << std::endl;
@@ -914,44 +1559,14 @@ bool MMCFMaxMinSolver::newton_level( void )
   t = t_hi;
   }
 
- v_level.push_back( t_lo );
- f_tlo = t_lo;
+ // the budgets are spent with no pair to freeze
+ if( how == eSpent )
+  return( ( f_nclose == 2 ) ? newton_fallback( t_lo , t_hi ) :
+                              newton_forced( t_lo , t_hi ) );
 
- auto freeze = [ & ]( Index h , double r , double g ) {
-  if( f_log && ( f_verb > 1 ) )
-   *f_log << "MMCFMaxMinSolver: freeze " << h << " at " << r << " bound "
-          << g << std::endl;
-  v_rate[ h ] = r;
-  v_free[ h ] = false;
-  --f_nfree;
-  };
+ push_level( t_lo , t_hi - t_lo , eClosed );
  const Index nfree = f_nfree;
-
- // the commodities of U whose demand is at most t_hi get it, within Delta
- for( Index h = 0 ; h < v_comm.size() ; ++h )
-  if( v_free[ h ] && ( v_dem[ h ] <= t_hi ) )
-   freeze( h , v_dem[ h ] , 0 );
- if( ( ! f_nfree ) || ( ! f_best ) )
-  return( nfree_check( nfree ) );
-
- // the others: sigma_k <= t_lo + ( B - t_lo C ) / w_k with the multipliers
- // of t_hi, B - t_lo C being -ell( t_lo ) >= 0 up to the rounding, and k
- // is frozen at t_lo if this is within dblFreezeTol
- double B = f_kmub;
- double C = 0;
- for( Index h = 0 ; h < v_comm.size() ; ++h )
-  if( v_free[ h ] )
-   C += v_wb[ h ];
-  else
-   B -= v_rate[ h ] * v_wb[ h ];
- const double gap = std::max( B - t_lo * C , 0.0 ) +
-                   1e-12 * std::max( 1.0 , f_kmub );
-
- const double tol = f_tol * std::max( 1.0 , t_lo );
- for( Index h = 0 ; h < v_comm.size() ; ++h )
-  if( v_free[ h ] && ( v_wb[ h ] > 0 ) && ( gap <= tol * v_wb[ h ] ) )
-   freeze( h , t_lo , gap / v_wb[ h ] );
-
+ freeze_newton( t_lo , t_hi , true );
  return( nfree_check( nfree ) );
 
  }  // end( MMCFMaxMinSolver::newton_level )
