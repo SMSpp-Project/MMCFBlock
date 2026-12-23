@@ -455,6 +455,10 @@ class MMCFMaxMinSolver : public Solver
    * registered to the sub-Blocks of the slack copy (0 for those that have
    * none), since both values are computed by those Solvers at the same
    * multipliers, and only up to their accuracy [see intNewtonArchive].
+   * A step stopped at the cutoff (kCutOff) adds \f$ g | \ell( t_j ) - L |
+   * \f$, g and L the dblCutOffGap and dblUpCutOff of the inner Solver,
+   * since with the margin g its bound is within that of the value at the
+   * multipliers [see dblCutOffGap of BundleSolver].
    * The closing steps of a level have no cutoff.
    * With 0, the default, no cutoff and no margin. */
 
@@ -1011,6 +1015,14 @@ class MMCFMaxMinSolver : public Solver
   * read by name, 0 if not there. */
 
  double comp_acc( void ) const;
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// the cutoff margin of the bilateral test of a step stopped at kCutOff
+ /** \f$ g | \ell - L | \f$, with g the dblCutOffGap and L the dblUpCutOff
+  * of the inner Solver, read by name, 0 if either is not there or g is
+  * not finite and positive [see dblNewtonSigma]. */
+
+ double cut_margin( double l ) const;
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// true if a commodity has been frozen since \p nfree were free

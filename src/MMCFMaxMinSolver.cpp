@@ -1048,6 +1048,25 @@ double MMCFMaxMinSolver::comp_acc( void ) const
 
 /*--------------------------------------------------------------------------*/
 
+double MMCFMaxMinSolver::cut_margin( double l ) const
+{
+ // the dblCutOffGap g and the dblUpCutOff L of the inner Solver: stopped
+ // at L with g, its bound may be g | l - L | away from its value at the
+ // multipliers [see dblCutOffGap of BundleSolver]
+ auto par = [ & ]( const char * name ) {
+  const auto idx = f_lp.inner->dbl_par_str2idx( name );
+  return( ( idx == Inf< idx_type >() ) ? NaN :
+          f_lp.inner->get_dbl_par( idx ) );
+  };
+ const double g = par( "dblCutOffGap" );
+ const double L = par( "dblUpCutOff" );
+ if( ! ( std::isfinite( g ) && ( g > 0 ) && std::isfinite( L ) ) )
+  return( 0 );
+ return( g * std::abs( l - L ) );
+ }
+
+/*--------------------------------------------------------------------------*/
+
 double MMCFMaxMinSolver::root( const Vec_double & w , double kmu ) const
 {
  // ell( t ) = acc + rem t between two consecutive demands of U
@@ -1458,7 +1477,8 @@ bool MMCFMaxMinSolver::newton_level( void )
    bool ok = true;
    if( bilateral ) {
     const double lb = f_lp.inner->get_lb();
-    const double tol = 4 * le + comp_acc() * ( le / 1e-9 );
+    const double tol = 4 * le + comp_acc() * ( le / 1e-9 ) +
+                       ( ( st == kCutOff ) ? cut_margin( l ) : 0.0 );
     if( ! ( std::abs( l - lb ) <= tol ) ) {
      ok = false;
      ++f_rejected;

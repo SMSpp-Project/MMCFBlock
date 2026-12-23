@@ -18,12 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   about `dblNewtonSigma` times the value its model predicts; a certificate
   enters only if it agrees with the dual value of the inner `Solver` up to
   the rounding and the `dblRelAcc` of the inner `Solver` and of those of
-  the components (`get_rejected_certificates()` counts those rejected), the
-  last `intNewtonArchive` ones are kept, start each level from the lowest
-  of their roots and freeze a pair if any of them does; a level is closed
-  only once some pair of U is frozen, a step with no progress being
-  repeated at most `intNewtonRetry` times and followed by at most
-  `intNewtonBisect` bisection steps, budgets per level
+  the components, and after a stop at the cutoff its `dblCutOffGap` times
+  the distance from the cutoff (`get_rejected_certificates()` counts those
+  rejected), the last `intNewtonArchive` ones are kept, start each level
+  from the lowest of their roots and freeze a pair if any of them does; a
+  level is closed only once some pair of U is frozen, a step with no
+  progress being repeated at most `intNewtonRetry` times and followed by
+  at most `intNewtonBisect` bisection steps, budgets per level
 
 - `intNewtonClose` and `strFallbackBSC` of `MMCFMaxMinSolver`: a level of
   the Newton method whose budgets are spent fails (0, the default), is
