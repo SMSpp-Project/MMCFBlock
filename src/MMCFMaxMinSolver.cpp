@@ -1497,8 +1497,18 @@ bool MMCFMaxMinSolver::newton_level( void )
 
   if( t_hi - t_lo <= f_lvl_tol * std::max( 1.0 , t_lo ) ) {
    // closed, unless no pair of U would be frozen: then a closing step at
-   // t_hi, or a bisection, if the budgets allow
-   if( ( ! resume ) || freeze_newton( t_lo , t_hi , false ) ) {
+   // t_hi, or a bisection, if the budgets allow; with no budget, once,
+   // the step at t_hi that Newton would do next
+   if( freeze_newton( t_lo , t_hi , false ) ) {
+    how = eClose;
+    break;
+    }
+   if( ! resume ) {
+    if( ( ! closing ) && ( t_hi < t ) ) {
+     closing = true;
+     t = t_hi;
+     continue;
+     }
     how = eClose;
     break;
     }

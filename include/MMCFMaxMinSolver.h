@@ -206,10 +206,12 @@ namespace SMSpp_di_unipi_it
  * fair rates: k is frozen at \f$ t_{lo} \f$ if this is at most dblFreezeTol
  * \f$ \max\{ 1 , t_{lo} \} \f$ above it (the numerator taken at least
  * \f$ 10^{-12} \max\{ 1 , \kappa^\top \mu \} \f$, so that a \f$ w_k
- * \f$ of the order of the rounding freezes nothing), and compute() fails if
- * no commodity is frozen. With \f$ \Delta = 0 \f$ the test is
- * essentially \f$ w_k > 0 \f$, i.e., every path of k has an arc of positive
- * price, the rule of Nace,
+ * \f$ of the order of the rounding freezes nothing). If none would be,
+ * the certificate of \f$ t_{hi} \f$ being that of a step at a larger t,
+ * one more step is done at \f$ t_{hi} \f$, the one Newton would do next,
+ * and compute() fails if still no commodity is frozen. With \f$ \Delta = 0
+ * \f$ the test is essentially \f$ w_k > 0 \f$, i.e., every path of k has
+ * an arc of positive price, the rule of Nace,
  * Doan, Klopfenstein and Bashllari (2008), "Max-min fairness in
  * multi-commodity flows", Computers & Operations Research 35(2), 557-573,
  * which is the water-filling of Radunovic and Le Boudec (2007), "A unified
