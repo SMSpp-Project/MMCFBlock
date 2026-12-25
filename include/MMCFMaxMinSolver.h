@@ -555,7 +555,9 @@ class MMCFMaxMinSolver : public Solver
   * its value may be far from the optimal one. With intSearch == 2, it
   * returns kLowPrecision if all the commodities have been frozen but some
   * level was closed at \f$ t_{lo} \f$ by intNewtonClose [see
-  * get_level_closings()]. */
+  * get_level_closings()]. The MMCFBlock is read_lock()-ed for the whole
+  * call, unless the identity of the Solver owns it already [see
+  * Block::is_owned_by()]: kBlockLocked is returned if it cannot be. */
 
  int compute( bool changedvars = true ) override;
 

@@ -226,6 +226,15 @@ int MMCFMaxMinSolver::compute( bool changedvars )
  if( ! mb )
   return( f_status = kError );
 
+ // the MMCFBlock is only read here, by the copies the linear programs are
+ // made of, which have Solvers of their own, hence it is read_lock()-ed for
+ // the whole call, unless the identity of this Solver owns it already, and
+ // given back however this ends; one that cannot be locked is reported by
+ // the return value
+ BlockLock lck( f_Block , f_id , true );
+ if( ! lck )
+  return( f_status = kBlockLocked );
+
  if( f_stale || ( ! f_lp.S ) ) {
   drop();
   if( ! build() )

@@ -128,6 +128,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `MMCFMaxMinSolver::compute()` `read_lock()`s the `MMCFBlock` for the
+  whole call by a `BlockLock`, unless its identity owns it already (as
+  lent to it), as `Block.h` asks of a `Solver` that reads its `Block`, and
+  returns `kBlockLocked` if it cannot be locked; the linear programs are
+  solved on copies of their own, which the lock does not reach
+
 - the Newton method of `MMCFMaxMinSolver` (`intSearch` 2) failed a level
   whose bounds met at a certificate of a step above `t_hi`, which froze no
   pair: it now does once the step at `t_hi` that Newton would do next
