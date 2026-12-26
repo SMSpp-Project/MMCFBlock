@@ -37,6 +37,19 @@
 
 using namespace SMSpp_di_unipi_it;
 
+namespace {
+
+/// tells the Block whose groups are \p groups that the container \p c of
+/// the last of them is its own, which it then deletes
+
+template< class C >
+void own( const Vec_Group & groups , C * c )
+{
+ groups.back()->set_storage_deleter( [ c ]( void ) { delete c; } );
+ }
+
+}  // end( anonymous namespace )
+
 /*--------------------------------------------------------------------------*/
 /*----------------------------- STATIC MEMBERS -----------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -516,9 +529,12 @@ void MMCFMaxMinSolver::build_lp( LinearLP & L , MMCFBlock * S ,
  S->generate_abstract_constraints();
  S->generate_objective();
 
- // t, in T
+ // t, in T; the containers made here are of the AbstractBlock they are
+ // given to, which are told to delete them, as an AbstractBlock deletes
+ // only those [see BaseGroup::set_storage_deleter()]
  auto tv = new std::vector< ColVariable >( 1 );
  L.T->add_static_variable( *tv , "t" );
+ own( L.T->get_static_variable_groups() , tv );
  L.t = & tv->front();
 
  // s_k + t <= D_k
@@ -535,6 +551,7 @@ void MMCFMaxMinSolver::build_lp( LinearLP & L , MMCFBlock * S ,
   row.set_function( new LinearFunction( std::move( coeffs ) , 0 ) , eNoMod );
   }
  L.R->add_static_constraint( *L.rows , "Rate" );
+ own( L.R->get_static_constraint_groups() , L.rows );
 
  // d <= t <= max_k D_k, with d = 0 save in the probes: t is bounded for
  // the Lagrangian subproblem of T, and neither bound cuts a level
@@ -544,6 +561,7 @@ void MMCFMaxMinSolver::build_lp( LinearLP & L , MMCFBlock * S ,
  L.bound->set_lhs( 0 , eNoMod );
  L.bound->set_rhs( f_dmax , eNoMod );
  L.T->add_static_constraint( *bv , "Bound" );
+ own( L.T->get_static_constraint_groups() , bv );
 
  // min -t
  LinearFunction::v_coeff_pair oc( 1 , std::make_pair( L.t , double( -1 ) ) );

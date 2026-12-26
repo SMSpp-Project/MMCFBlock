@@ -128,6 +128,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `MMCFNetworkDesignBlock` in `kSeparable` and the linear programs of
+  `MMCFMaxMinSolver` tell each `AbstractBlock` to delete the containers of
+  the `Variable` and `Constraint` given to it, which an `AbstractBlock`
+  does not do with one it has not been told how to dispose of, and which
+  were leaked
+
 - `MMCFMaxMinSolver::compute()` `read_lock()`s the `MMCFBlock` for the
   whole call by a `BlockLock`, unless its identity owns it already (as
   lent to it), as `Block.h` asks of a `Solver` that reads its `Block`, and

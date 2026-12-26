@@ -36,6 +36,19 @@ using namespace SMSpp_di_unipi_it;
 
 SMSpp_insert_in_factory_cpp_1( MMCFNetworkDesignBlock );
 
+namespace {
+
+/// tells the Block whose groups are \p groups that the container \p c of
+/// the last of them is its own, which it then deletes
+
+template< class C >
+void own( const Vec_Group & groups , C * c )
+{
+ groups.back()->set_storage_deleter( [ c ]( void ) { delete c; } );
+ }
+
+}  // end( anonymous namespace )
+
 /*--------------------------------------------------------------------------*/
 /*----------------------------- METHODS ------------------------------------*/
 /*--------------------------------------------------------------------------*/
@@ -501,6 +514,9 @@ bool MMCFNetworkDesignBlock::separate_Benders_cut( double eps_rel )
 
 void MMCFNetworkDesignBlock::generate_separable_variables( void )
 {
+ // an AbstractBlock deletes only the containers it is told how to dispose
+ // of [see BaseGroup::set_storage_deleter()]: those of the sub-Block are
+ // made here, and each sub-Block is told to delete its own
  const Index m = f_mmcf->get_NArcs();
  const auto & C = f_mmcf->get_C();
 
@@ -519,10 +535,12 @@ void MMCFNetworkDesignBlock::generate_separable_variables( void )
   for( auto & xk : *x )
    xk.set_type( ColVariable::kNonNegative , eNoMod );
   ab->add_static_variable( *x , "x" );
+  own( ab->get_static_variable_groups() , x );
 
   auto z = new std::vector< ColVariable >( 1 );
   z->front().set_type( ColVariable::kBinary , eNoMod );
   ab->add_static_variable( *z , "z" );
+  own( ab->get_static_variable_groups() , z );
 
   v_x[ j ] = x;
   v_z[ j ] = & z->front();
@@ -535,6 +553,7 @@ void MMCFNetworkDesignBlock::generate_separable_variables( void )
  for( auto & yj : *y )
   yj.set_type( ColVariable::kBinary , eNoMod );
  yb->add_static_variable( *y , "y" );
+ own( yb->get_static_variable_groups() , y );
  p_y = y;
  add_nested_Block( yb );
  }
@@ -543,6 +562,8 @@ void MMCFNetworkDesignBlock::generate_separable_variables( void )
 
 void MMCFNetworkDesignBlock::generate_separable_constraints( void )
 {
+ // the containers of the sub-Block are theirs, as in
+ // generate_separable_variables()
  const Index m = f_mmcf->get_NArcs();
  const Index n = f_mmcf->get_NNodes();
  const Index nc = f_mmcf->get_NComm();
@@ -565,6 +586,7 @@ void MMCFNetworkDesignBlock::generate_separable_constraints( void )
   mut->front().set_rhs( 0 );
   mut->front().set_function( new LinearFunction( std::move( coeffs ) , 0 ) );
   ab->add_static_constraint( *mut , "Mutual" );
+  own( ab->get_static_constraint_groups() , mut );
 
   auto frc = new std::vector< FRowConstraint >( x.size() );
   for( Index t = 0 ; t < x.size() ; ++t ) {
@@ -577,6 +599,7 @@ void MMCFNetworkDesignBlock::generate_separable_constraints( void )
    ( *frc )[ t ].set_function( new LinearFunction( std::move( p ) , 0 ) );
    }
   ab->add_static_constraint( *frc , "Forcing" );
+  own( ab->get_static_constraint_groups() , frc );
 
   // the bounds 0 <= x^k_j <= min( ubar^k_j , ubar_j ), implied by the two
   // above since z_j <= 1, for a relaxation that only keeps the bounds of
@@ -590,6 +613,7 @@ void MMCFNetworkDesignBlock::generate_separable_constraints( void )
           double( f_mmcf->get_design_capacity( j ) ) ) , eNoMod );
    }
   ab->add_static_constraint( *bnd , "Bound" );
+  own( ab->get_static_constraint_groups() , bnd );
   }
 
  // the budget, with the y
@@ -603,6 +627,7 @@ void MMCFNetworkDesignBlock::generate_separable_constraints( void )
   bdg->front().set_rhs( double( f_budget ) );
   bdg->front().set_function( new LinearFunction( std::move( coeffs ) , 0 ) );
   yb->add_static_constraint( *bdg , "Budget" );
+  own( yb->get_static_constraint_groups() , bdg );
   }
 
  // the flow conservation of each commodity k at each node i, out - in =
@@ -714,8 +739,10 @@ void MMCFNetworkDesignBlock::guts_of_destructor( void )
   }
 
  // in kMonolithic and kArc the MMCFBlock is a sub-Block, and Block deletes
- // it; in kSeparable the sub-Block are the AbstractBlock, which delete their
- // Variable and Constraint (and clear their Objective)
+ // it; in kSeparable the sub-Block are the AbstractBlock, which delete the
+ // containers of their Variable and Constraint, which they have been told
+ // how to dispose of [see generate_separable_variables()], and clear their
+ // Objective, which is in v_sobj
  const bool mmcfsub = ( ! v_Block.empty() ) && ( v_Block.front() == f_mmcf );
  reset_static_constraints();
  reset_nested_Block();
