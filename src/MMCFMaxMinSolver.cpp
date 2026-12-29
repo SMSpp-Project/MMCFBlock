@@ -372,10 +372,8 @@ Index MMCFMaxMinSolver::first_in_factory( const BlockSolverConfig * bsc )
  if( ! bsc )
   return( Inf< Index >() );
  const auto & names = bsc->get_SolverNames();
- for( Index is = 0 ; is < names.size() ; ++is )
-  if( Solver::has_Solver( names[ is ] ) )
-   return( is );
- return( Inf< Index >() );
+ const auto is = SMSpp_first_available( names , Solver::has_Solver );
+ return( is < names.size() ? Index( is ) : Inf< Index >() );
  }
 
 /*--------------------------------------------------------------------------*/

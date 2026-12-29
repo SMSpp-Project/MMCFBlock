@@ -921,6 +921,8 @@ class MMCFMaxMinSolver : public Solver
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// the first Solver of \p bsc that is in the factory (Inf if none)
+ /** Or else, with the resolver of the core on, the first that it builds
+  * [see SMSpp_first_available() in SMSFactory.h]. */
 
  static Index first_in_factory( const BlockSolverConfig * bsc );
 

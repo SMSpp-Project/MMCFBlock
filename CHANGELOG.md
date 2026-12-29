@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `MMCFMaxMinSolver` takes the inner `Solver` by `SMSpp_first_available()`
+  of the core: the first of the `BlockSolverConfig` that is in the factory,
+  or else, with the resolver of the core on (`SMSpp_RESOLVE`), the first
+  that it builds
+
 - `dblNewtonAcc`, `dblNewtonSigma`, `intNewtonArchive`, `intNewtonRetry`
   and `intNewtonBisect` of `MMCFMaxMinSolver`, the inexact Newton method of
   `intSearch` 2, all 0 by default (the behaviour before): each step asks
