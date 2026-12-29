@@ -27,6 +27,7 @@
 
 module;
 
+#include "MMCFMaxMinSolver.h"
 #include "MMCFNetworkDesignBlock.h"
 
 /*--------------------------------------------------------------------------*/
@@ -51,6 +52,9 @@ export namespace SMSpp_di_unipi_it {
  using SMSpp_di_unipi_it::Vec_CNumber;
  using SMSpp_di_unipi_it::Vec_FNumber;
  using SMSpp_di_unipi_it::c_RHSValue;
+
+ // MMCFMaxMinSolver.h
+ using SMSpp_di_unipi_it::MMCFMaxMinSolver;
 
  // MMCFNetworkDesignBlock.h
  using SMSpp_di_unipi_it::MMCFNetworkDesignBlock;

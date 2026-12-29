@@ -85,10 +85,16 @@ namespace SMSpp_di_unipi_it
  *   that relaxes the mutual capacities, with a MCF Solver per commodity) is
  *   run;
  *
- * - 2, "separable": the reformulation of Frangioni, Gendron and Gorgone
- *   (2024) with a copy z of the y, whose sub-Block are one AbstractBlock
+ * - 2, "separable": the reformulation of A. Frangioni, B. Gendron, E.
+ *   Gorgone, "Separable Lagrangian decomposition for quasi-separable
+ *   problems", in Combinatorial Optimization and Applications, ISOR 358,
+ *   Springer, 2024, 207-225, doi:10.1007/978-3-031-57603-4_10, with a copy
+ *   z of the y, whose sub-Block are one AbstractBlock
  *   per arc j, with the flows x^k_j of the commodities that can use it, z_j,
- *   the mutual capacity constraint and the forcing ones, and one last
+ *   the mutual capacity constraint, the forcing ones and the bounds
+ *   \f$ x^k_j \leq \min\{ u^k_j , \bar{u}_j \} \f$ that these imply (so
+ *   that a relaxation keeping only the bounds of the Variable, as that of a
+ *   BoxSolver, is bounded), and one last
  *   AbstractBlock with the y, their fixed costs and the budget constraint
  *   (if any); the MMCFNetworkDesignBlock itself has the flow conservation
  *   constraints of each commodity and the copy constraints z_j = y_j, so
@@ -128,10 +134,10 @@ namespace SMSpp_di_unipi_it
  * (the "strong" one) whenever \f$ u^k_j = \bar{u}^k_j \f$, as in the Canad
  * instances, and a weaker one otherwise [see B. Gendron, T.G. Crainic, A.
  * Frangioni, "Multicommodity Capacitated Network Design", in
- * Telecommunications Network Planning, Kluwer, 1999, and T.G. Crainic, A.
- * Frangioni, B. Gendron, "Bundle-based relaxation methods for multicommodity
- * capacitated fixed charge network design", Discrete Applied Mathematics
- * 112, 2001].
+ * Telecommunications Network Planning, Kluwer, 1999, 1-19, and T.G.
+ * Crainic, A. Frangioni, B. Gendron, "Bundle-based relaxation methods for
+ * multicommodity capacitated fixed charge network design", Discrete Applied
+ * Mathematics 112, 2001, 73-99, doi:10.1016/S0166-218X(00)00310-3].
  *
  * The Benders cut is obtained by weak duality, and hence it is valid
  * whatever the precision of that Solver: given the multipliers lambda >= 0
@@ -321,7 +327,8 @@ class MMCFNetworkDesignBlock : public Block
   * adds the cut if its relative violation at the current (y, v) is more
   * than \p eps_rel times max( | v | , 1 ); a negative \p eps_rel adds it
   * anyway. Returns true if the cut has been added, false if not, or if the
-  * Solver of the copy did not end with a solution. */
+  * Solver of the copy did not end with a solution or has no dual solution
+  * [see CDASolver::has_dual_solution()]. */
 
  bool separate_Benders_cut( double eps_rel = 1e-6 );
 

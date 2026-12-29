@@ -90,7 +90,49 @@ namespace SMSpp_di_unipi_it
 /*--------------------------------------------------------------------------*/
 /*--------------------------- GENERAL NOTES --------------------------------*/
 /*--------------------------------------------------------------------------*/
-/// Implementation of a simple MMCF Block concept.
+/// a linear Multicommodity Min-Cost Flow problem
+/** The MMCFBlock represents the linear Multicommodity Min-Cost Flow (MMCF)
+ * problem on a directed graph \f$ G = ( N , A ) \f$ with node-arc
+ * incidence matrix E and a set K of commodities, each with its costs
+ * \f$ c^k \f$, its individual capacities \f$ u^k \f$ and its deficits
+ * \f$ b^k \f$, the arcs having the mutual capacities \f$ u \f$:
+ *
+ * \f[
+ *  \min \Big\{ \, \sum_{k \in K} c^k x^k \;:\; E x^k = b^k \;,\;
+ *    0 \leq x^k \leq u^k \;\; k \in K \;,\;
+ *    \sum_{k \in K} x^k_{ij} \leq u_{ij} \;\; ( i , j ) \in A \, \Big\}
+ *  \;.
+ * \f]
+ *
+ * The problem has two natural block structures, between which one chooses
+ * by set_structure() or by the Configuration of
+ * generate_abstract_variables() (by default the first):
+ *
+ * - the flow structure, with one MCFBlock per commodity, holding
+ *   \f$ E x^k = b^k \f$ and \f$ 0 \leq x^k \leq u^k \f$, while the
+ *   MMCFBlock holds the mutual capacity constraints, the only ones that
+ *   link the commodities; relaxing them in a Lagrangian way gives the flow
+ *   relaxation, separable into |K| Min-Cost Flow problems;
+ *
+ * - the knapsack structure, with one BinaryKnapsackBlock per arc
+ *   \f$ ( i , j ) \f$, whose variables are the scaled flows
+ *   \f$ z^k_{ij} = x^k_{ij} / u^k_{ij} \in [ 0 , 1 ] \f$ (with costs
+ *   \f$ c^k_{ij} u^k_{ij} \f$) under the continuous knapsack constraint
+ *   \f$ \sum_{k \in K} u^k_{ij} z^k_{ij} \leq u_{ij} \f$, while the
+ *   MMCFBlock holds the flow conservation constraints, rows of
+ *   \f$ E x^k = b^k \f$ written in the \f$ z \f$; relaxing them gives the
+ *   knapsack relaxation, separable into |A| continuous knapsack problems.
+ *
+ * If the arcs have fixed costs \f$ f_{ij} \f$, each knapsack also has the
+ * binary design variable \f$ y_{ij} \f$ of cost \f$ f_{ij} \f$, the
+ * capacity constraint becoming \f$ \sum_k u^k_{ij} z^k_{ij} \leq u_{ij}
+ * y_{ij} \f$, and the strong forcing constraints \f$ z^k_{ij} \leq y_{ij}
+ * \f$ can be added [see generate_abstract_constraints()]; the flow
+ * structure gets design variables from a father Block [see
+ * set_design_variables() and MMCFNetworkDesignBlock]. Both relaxations, and
+ * the forcing constraints that make them differ in strength for the
+ * network design problem, are those of Crainic, Frangioni and Gendron
+ * (2001), Discrete Applied Mathematics 112, 73-99. */
 
 class MMCFBlock : public Block
 {
@@ -241,17 +283,17 @@ class MMCFBlock : public Block
   * MMCF formulation as follows:
   *
   * - [1]: the standard knapsack formulation in which get_NArcs()
-  *   BinaryKnapsackBlock sub-Block are constructed, one for each commodity,
-  *   and the flow constraints are handled in the father MMCFBlock;
+  *   BinaryKnapsackBlock sub-Block are constructed, one for each arc, and
+  *   the flow conservation constraints are handled in the father MMCFBlock;
   *
   * - [0]: the standard flow formulation in which get_NComm() MCFBlock
   *   sub-Block are constructed, one for each commodity, and the
   *   linking constraints are handled in the father MMCFBlock;
   *
-  * - [other ones possibly to follow].
+  * - any value larger than 1 is taken as 1, a negative one as 0.
   *
-  *  by default is considered the Flow relaxation
-  */
+  * Without any Configuration the flow formulation is used [see the class
+  * comment for both models]. */
 
  void generate_abstract_variables( Configuration * stvv = nullptr ) override;
 
@@ -300,6 +342,21 @@ class MMCFBlock : public Block
   }
 
 /*--------------------------------------------------------------------------*/
+ /// generate the "abstract representation" of the constraints of the Block
+ /** Generates the constraints that the MMCFBlock holds in the chosen
+  * structure [see the class comment]: the mutual capacity constraints
+  * \f$ \sum_k x^k_{ij} \leq u_{ij} \f$ (\f$ \leq \bar{u}_{ij} y_{ij} \f$
+  * with design variables, \f$ \bar{u}_{ij} \f$ being
+  * get_design_capacity()) in the flow structure, the flow conservation
+  * constraints in the knapsack one. If \p stcc, or else the
+  * f_static_constraints_Configuration of the BlockConfig, is a
+  * SimpleConfiguration< int > of value 1 (default 0), the strong forcing
+  * constraints are also generated wherever there are design variables:
+  * \f$ x^k_{ij} \leq \bar{u}^k_{ij} y_{ij} \f$ for the arcs of finite cost
+  * in the flow structure (\f$ \bar{u}^k_{ij} \f$ being
+  * get_design_capacity( k , j )), \f$ z^k_{ij} \leq y_{ij} \f$ in the
+  * knapsack one. They do not change the integer problem but tighten its
+  * continuous relaxation, at the cost of \f$ |K| |A| \f$ rows. */
 
  void generate_abstract_constraints( Configuration * stcc = nullptr )
   override;
@@ -420,7 +477,8 @@ class MMCFBlock : public Block
   * the value of the associated variable x^k_ij. In the case of the knapsack
   * relaxation, the variables of the block are rescaled in such a way that
   * \f$ x \in [ 0 , 1 ] \f$. In this case the functions get_flow provide the
-  * values already rescaled with \f$ x^k_{ij} \in [ 0 , u_{ij} ] \f$. */
+  * values already rescaled, i.e., \f$ u^k_{ij} x^k_{ij} \in [ 0 , u^k_{ij}
+  * ] \f$. */
 
  double get_flow( Index k , Index i ) const {
   if( ! ( AR & HasVar ) )
@@ -585,21 +643,28 @@ class MMCFBlock : public Block
  [[nodiscard]] FNumber get_design_capacity( Index k , Index j ) const;
 
 /*--------------------------------------------------------------------------*/
- /// a copy of the instance with a slack arc per origin and destination
- /** Returns a new MMCFBlock with the same data, plus, for each commodity k
-  * and each pair of an origin o (a node with positive deficit in the
-  * MMCFBlock convention) and a destination d of k, a "slack" arc from o to
-  * d which only k can use, with capacity the smaller of the two deficits
-  * and cost \p scale times the cost of the costliest simple path of k
-  * (n - 1 times its largest arc cost), and no mutual capacity constraint.
-  * Hence, the copy has a feasible flow whatever capacities its other arcs
-  * are given, and the slack arcs are only used if the original arcs cannot
-  * carry the demand. The infinite individual capacities of the original arcs
-  * are replaced by the smaller of the demand and UTot_j, which no feasible
-  * flow exceeds, so that all the capacities of the copy are finite. The
-  * mutual capacity constraints of the copy are those of the original arcs
-  * with finite UTot_j (all of them for the Canad instances), the slack arcs
-  * being the first ones after them. The copy has no father, no design
+ /// a copy of the instance with slack arcs through a hub node
+ /** Returns a new MMCFBlock with the same data, plus a "hub" node z (the
+  * n + 1-th) and the 2 n slack arcs v -> z (arc m + v) and z -> v (arc m +
+  * n + v) for each node v, with no mutual capacity constraint. Arc v -> z
+  * is open only to the commodities k of which v is an origin (a node with
+  * positive deficit in the MMCFBlock convention), with capacity the deficit
+  * \f$ b^k_v \f$ and cost 0, arc z -> v only to those of which v is a
+  * destination, with capacity \f$ -b^k_v \f$ and cost \p scale times the
+  * cost of the costliest simple path of k (n - 1 times its largest arc
+  * cost); for the other commodities they are closed. Hence, the copy has a
+  * feasible flow whatever capacities its other arcs are given, and the
+  * slack arcs are only used if the original arcs cannot carry the demand.
+  * If k has one origin o, the flow of k on z -> d is the demand of the pair
+  * (o, d) that the original arcs do not carry, and if k has one destination
+  * d, that on o -> z: the projection on the original arcs is the same as
+  * with one slack arc o -> d per pair, which would make the copy have K P
+  * more arcs rather than 2 K n, P being the number of pairs. The infinite
+  * individual capacities of the original arcs are replaced by the smaller
+  * of the demand and UTot_j, which no feasible flow exceeds, so that all
+  * the capacities of the copy are finite. The mutual capacity constraints
+  * of the copy are those of the original arcs with finite UTot_j (all of
+  * them for the Canad instances). The copy has no father, no design
   * Variable and no abstract representation; the caller owns it. */
 
  [[nodiscard]] MMCFBlock * get_slack_copy( double scale ) const;
@@ -713,24 +778,21 @@ void chg_fixed_costs( int seed , double lambda )
  /**< third bit of AR == 1:
   *
   * - [1]: the standard knapsack formulation in which get_NArcs()
-  *   BinaryKnapsackBlock sub-Block are constructed, one for each commodity,
-  *   and the flow constraints are handled in the father MMCFBlock;
+  *   BinaryKnapsackBlock sub-Block are constructed, one for each arc, and
+  *   the flow conservation constraints are handled in the father MMCFBlock;
   *
   * - [0]: the standard flow formulation in which get_NComm() MCFBlock
   *   sub-Block are constructed, one for each commodity, and the
-  *   linking constraints are handled in the father MMCFBlock;
+  *   linking constraints are handled in the father MMCFBlock.
   *
-  * WHEN THE KNAPSACK RELAXATION IS CONSIDERED, THE PROVIDED FLOW SOLUTION
-  * IS IN [ 0 , 1 ] TO OBTAIN THE SOLUTION OF THE INITIAL PROBLEM IS
-  * NECESSARY TO RESCALE x^k_{ij} --> u_{ij} x^k_{ij}
-  * the functions get_flow provides the value of the variable already
-  * rescaled. 
-  *
-  * by default is considered the Flow relaxation
-  */
+  * In the knapsack structure the variables are the flows divided by the
+  * individual capacities \f$ u^k_{ij} \f$, hence in \f$ [ 0 , 1 ] \f$;
+  * get_flow() gives them multiplied back. */
 
  static constexpr unsigned char slc = 8;
- ///< fourth bit of AR == 1: true if we use the strong forcing constraints
+ ///< fourth bit of AR == 1: the strong forcing constraints are there
+ /**< Set by generate_abstract_constraints() out of its Configuration
+  * [see there]. */
  
  Index NXtrV = 0;      ///< Number of "extra" variables
  Index NXtrC = 0;      ///< Number of "extra" constraints

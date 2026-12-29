@@ -15,6 +15,72 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   having the coefficient 1 on the latent entity of each commodity in which
   the arc is closed [see `get_latent_coefficients()`]
 
+- `dblNewtonAcc`, `dblNewtonSigma`, `intNewtonArchive`, `intNewtonRetry`
+  and `intNewtonBisect` of `MMCFMaxMinSolver`, the inexact Newton method of
+  `intSearch` 2, all 0 by default (the behaviour before): each step asks
+  the inner `Solver` for an accuracy proportional to `dblLevelTol` and to
+  the weight of the best certificate, and gives it a cutoff with the margin
+  of `dblCutOffGap` of `BundleSolver`, stopping it at a certificate worth
+  about `dblNewtonSigma` times the value its model predicts; a certificate
+  enters only if it agrees with the dual value of the inner `Solver` up to
+  the rounding and the `dblRelAcc` of the inner `Solver` and of those of
+  the components, and after a stop at the cutoff its `dblCutOffGap` times
+  the distance from the cutoff (`get_rejected_certificates()` counts those
+  rejected), the last `intNewtonArchive` ones are kept, start each level
+  from the lowest of their roots and freeze a pair if any of them does; a
+  level is closed only once some pair of U is frozen, a step with no
+  progress being repeated at most `intNewtonRetry` times and followed by
+  at most `intNewtonBisect` bisection steps, budgets per level
+
+- `intNewtonClose` and `strFallbackBSC` of `MMCFMaxMinSolver`: a level of
+  the Newton method whose budgets are spent fails (0, the default), is
+  closed at its lower bound with `compute()` returning `kLowPrecision` (1),
+  or is closed by the Linear Program of the linear method given the frozen
+  pairs (2), solved by the `Solver` of `strFallbackBSC`;
+  `get_level_closings()` tells how each level was closed
+
+- `get_demands()`, `get_level_gaps()` and `max_level()` of
+  `MMCFMaxMinSolver`, with which `MMCFMaxMin_test -k` checks that every
+  level is routable given the previous ones and within `dblLevelTol` of
+  its max-min value
+
+- `intSearch` 2 of `MMCFMaxMinSolver`: each level by the Newton
+  (Dinkelbach) method on the demand that the slack copy alone cannot send,
+  whose Lagrangian dual of the mutual capacities gives, for any
+  multipliers, an upper bound on the level (that of the max concurrent
+  flow) and, with the primal solution scaled within the capacities, a lower
+  one; the inner `Solver` is registered to the slack copy, e.g., a
+  `LagrangianDualSolver` whose components are the uncapacitated min-cost
+  flow problems of the commodities, the distances being the potentials of
+  its components, and a pair is frozen
+  when the bound that the multipliers give on its rate is within
+  `dblFreezeTol` of the level (the rule of Nace et al. if the level is
+  exact)
+
+- `MMCFMaxMinSolver`, the max-min fair rates of the pairs of an origin and
+  a destination of the commodities of an `MMCFBlock` (each with one origin
+  or one destination) by the exact sequence of Linear Programs (the linear
+  and the binary and linear algorithm of Danna, Mandal and Singh,
+  `intSearch`), all of them the same `Block` built once out of the slack
+  copy of the `MMCFBlock`, with no Variable of its own so that a
+  `LagrangianDualSolver` can decompose it, a pair being frozen by changing
+  the bound of its slack arc and the right-hand side of its row, and solved
+  by the `CDASolver` of the `BlockSolverConfig` of `strInnerBSC`, whose
+  result short of the required accuracy (`kLowPrecision`) is used only if
+  its bounds on the value are within `dblLevelTol`, or, with `intScratch`,
+  by a new `CDASolver` for each Linear Program, which loads it as it is
+  and starts from scratch, as the reference against which the
+  re-optimization is measured;
+  `tools/ncflow2nc4.py`, which converts the traffic engineering instances
+  of NCFlow to the netCDF format of `MMCFBlock`, a commodity per pair or
+  (`--by-origin`) per origin
+
+- the bounds x^k_j <= min( u^k_j , ubar_j ) of the flows of each arc in the
+  separable formulation of `MMCFNetworkDesignBlock`, implied by its forcing
+  and mutual capacity constraints, so that a relaxation that only keeps the
+  bounds of the Variable (that of a `BoxSolver`) is bounded, and so are the
+  Lipschitz constants of the Lagrangian function of the arc
+
 - the separable formulation of `MMCFNetworkDesignBlock` (`kSeparable`, the
   int 2 of the Configuration of its static Variable): one `AbstractBlock`
   per arc, with its flows, a copy z_j of y_j, the mutual capacity and the
@@ -37,6 +103,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `MMCFBlock::get_slack_copy()` adds a hub node z and the arcs v -> z,
+  open to the commodities of which v is an origin, and z -> v, open to
+  those of which v is a destination, in place of one arc per pair of an
+  origin and a destination of each commodity: the copy has 2 K n slack
+  flow variables rather than K P (n nodes, K commodities, P pairs), the
+  projection on the original arcs being the same, so that the Linear
+  Programs of `MMCFMaxMinSolver` (which freezes a pair on its hub arc) and
+  the Benders subproblem of `MMCFNetworkDesignBlock` are the same with far
+  fewer columns, e.g., 25901 rather than 414697 on Uninett2010 of NCFlow
+
 - the makefiles give the shared library of the module by default, a DLL on
   Windows, as CMake does, and its objects with `SMSppSTATIC` [see
   `lib/makefile-shared` of SMS++]
@@ -48,11 +124,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the one of `smspp_install_rpath()`, with no test on the system or on the
   compiler [see `SMSppModule.cmake` of SMS++]; CMake 3.24 or later is needed
 
+- the Doxygen of `MMCFBlock` gives the MMCF model and its flow and knapsack
+  structures in LaTeX, with their source, and says how the strong forcing
+  constraints are asked for (value 1 of the Configuration of
+  `generate_abstract_constraints()`) and what they are in each structure;
+  that of `MMCFMaxMinSolver` cites the algorithms of Danna, Mandal and
+  Singh, and that of `MMCFNetworkDesignBlock` gives the full reference of
+  its separable formulation
+
 ### Fixed
+
+- `MMCFNetworkDesignBlock` in `kSeparable` and the linear programs of
+  `MMCFMaxMinSolver` tell each `AbstractBlock` to delete the containers of
+  the `Variable` and `Constraint` given to it, which an `AbstractBlock`
+  does not do with one it has not been told how to dispose of, and which
+  were leaked
+
+- `MMCFMaxMinSolver::compute()` `read_lock()`s the `MMCFBlock` for the
+  whole call by a `BlockLock`, unless its identity owns it already (as
+  lent to it), as `Block.h` asks of a `Solver` that reads its `Block`, and
+  returns `kBlockLocked` if it cannot be locked; the linear programs are
+  solved on copies of their own, which the lock does not reach
+
+- the Newton method of `MMCFMaxMinSolver` (`intSearch` 2) failed a level
+  whose bounds met at a certificate of a step above `t_hi`, which froze no
+  pair: it now does once the step at `t_hi` that Newton would do next
+
+- `MMCFMaxMinSolver` keeps in view all the `set_par()` and `get_*_par()` of
+  its base, by index and by name, which those it redefines hid when it is
+  the static type of the call (e.g., `set_par( "intMaxIter" , 5 )` did not
+  compile)
+
+- the Doxygen of `MMCFBlock` says that the knapsack structure has one
+  `BinaryKnapsackBlock` per arc, not per commodity, and that its flows are
+  scaled by the individual capacities u^k_ij, not by the mutual ones
 
 - the exceptions of `MMCFBlock` say the method that throws them, as
   `MMCFBlock::load: can't open file <file>.nod`, in which the name of the
   file was glued to the message
+
+- `MMCFNetworkDesignBlock::separate_Benders_cut()` adds no cut when the
+  Solver of the hidden copy has no dual solution, rather than reading the
+  duals without asking `has_dual_solution()`, which a `:MILPSolver` that has
+  none now refuses by throwing
 
 ## [0.7.0] - 2026-11-16
 

@@ -32,11 +32,13 @@
 # macros to be exported - - - - - - - - - - - - - - - - - - - - - - - - - - -
 
 MMCFOBJ = $(MMCFSDR)/obj/MMCFBlock.o \
+	$(MMCFSDR)/obj/MMCFMaxMinSolver.o \
 	$(MMCFSDR)/obj/MMCFNetworkDesignBlock.o
 
 MMCFINC = -I$(MMCFSDR)/include
 
 MMCFH   = $(MMCFSDR)/include/MMCFBlock.h \
+	$(MMCFSDR)/include/MMCFMaxMinSolver.h \
 	$(MMCFSDR)/include/MMCFNetworkDesignBlock.h
 
 # the C++20 module smspp.mmcfblock - - - - - - - - - - - - - - - - - - - - -
@@ -56,6 +58,12 @@ $(MMCFSDR)/obj/MMCFBlock.o: $(MMCFSDR)/src/MMCFBlock.cpp \
 	$(MMCFSDR)/include/MMCFBlock.h $(MCFBkH) $(BKBkH) $(SMS++OBJ)
 	$(CC) -c $(MMCFSDR)/src/MMCFBlock.cpp -o $@ $(MMCFINC) $(MCFBkINC) \
 	$(BKBkINC) $(SMS++INC) $(SW)
+
+$(MMCFSDR)/obj/MMCFMaxMinSolver.o: $(MMCFSDR)/src/MMCFMaxMinSolver.cpp \
+	$(MMCFSDR)/include/MMCFMaxMinSolver.h \
+	$(MMCFSDR)/include/MMCFBlock.h $(MCFBkH) $(BKBkH) $(SMS++OBJ)
+	$(CC) -c $(MMCFSDR)/src/MMCFMaxMinSolver.cpp -o $@ $(MMCFINC) \
+	$(MCFBkINC) $(BKBkINC) $(SMS++INC) $(SW)
 
 $(MMCFSDR)/obj/MMCFNetworkDesignBlock.o: \
 	$(MMCFSDR)/src/MMCFNetworkDesignBlock.cpp \
