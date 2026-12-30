@@ -317,7 +317,7 @@ void MMCFMaxMinSolver::get_var_solution( Configuration * solc )
 
  // the flows of the arcs of the MMCFBlock, the first ones of the copy,
  // within the capacities [see primal_lo()]
- const double rho = ( ( f_search == 2 ) && ( f_xlp == & f_lp ) ) ? f_rho : 1;
+ const double rho = ( f_xlp == & f_lp ) ? f_rho : 1;
  for( Index k = 0 ; k < mb->get_NComm() ; ++k )
   for( Index j = 0 ; j < mb->get_NArcs() ; ++j )
    if( auto x = mb->get_flow_variable( k , j ) )
@@ -740,13 +740,18 @@ int MMCFMaxMinSolver::solve( LinearLP & L , double acc , double cut ,
  ++f_nlp;
  f_iter += L.inner->get_elapsed_iterations();
 
+ // the primal solution of a step short of the accuracy too, which gives
+ // the level of a Newton step or of a linear step [see primal_lo()]; in
+ // the linear method it is not scaled unless linear_step() says so
  const bool newton = ( f_search == 2 ) && ( & L == & f_lp );
  if( ( ( ( st >= kOK ) && ( st < kError ) ) ||
-       ( newton && ( st == kLowPrecision ) ) ) &&
+       ( ( & L == & f_lp ) && ( st == kLowPrecision ) ) ) &&
      L.inner->has_var_solution() ) {
   L.inner->get_var_solution();
   f_has_x = true;
   f_xlp = & L;
+  if( f_search < 2 )
+   f_rho = 1;
   }
 
  if( f_log && ( f_verb > 0 ) && ( ! newton ) )
@@ -865,11 +870,31 @@ bool MMCFMaxMinSolver::linear_step( void )
  // the value of P_i, a lower bound of -t also for a Lagrangian Solver,
  // whose primal t is a convex combination
  const double t = - f_lp.inner->get_lb();
- v_level.push_back( t );
- v_gap.push_back( 0 );
+
+ // the level is the one that the primal solution, scaled, certifies,
+ // unless it is t up to the rounding; without a primal solution, t
+ double tc = t;
+ if( f_lp.inner->has_var_solution() ) {
+  const double g = primal_lo( t , true );
+  if( g == -Inf< double >() ) {
+   if( f_log )
+    *f_log << "MMCFMaxMinSolver: LP " << f_nlp << ", a frozen pair loses "
+           << "more than dblLevelTol of its rate" << std::endl;
+   return( false );
+   }
+  if( ! ( std::abs( g - t ) <= 1e-12 * std::max( 1.0 , t ) ) )
+   tc = g;
+  }
+ else
+  if( f_log )
+   *f_log << "MMCFMaxMinSolver: LP " << f_nlp << " has no primal solution, "
+          << "level " << t << " not certified" << std::endl;
+
+ v_level.push_back( tc );
+ v_gap.push_back( std::max( 0.0 , t - tc ) );
  v_closing.push_back( eClosed );
 
- freeze_by_duals( f_lp , t );
+ freeze_by_duals( f_lp , tc );
  return( true );
  }
 
@@ -1122,9 +1147,10 @@ double MMCFMaxMinSolver::root( const Vec_double & w , double kmu ) const
 
 /*--------------------------------------------------------------------------*/
 
-double MMCFMaxMinSolver::primal_lo( double t )
+double MMCFMaxMinSolver::primal_lo( double t , bool linear )
 {
- // rho, the largest ratio between the load of an arc and its capacity
+ // rho, the largest ratio between the load of an arc and its capacity,
+ // and in R also between the flow of a commodity and its individual one
  const auto & UT = f_lp.S->get_UTot();
  const Index nk = f_lp.S->get_NComm();
  f_rho = 1;
@@ -1137,14 +1163,29 @@ double MMCFMaxMinSolver::primal_lo( double t )
     load += x->get_value();
   f_rho = std::max( f_rho , load / UT[ j ] );
   }
+ if( linear ) {
+  const auto & US = f_lp.S->get_U();
+  const Index m = static_cast< MMCFBlock * >( f_Block )->get_NArcs();
+  for( Index k = 0 ; k < std::min( nk , Index( US.size() ) ) ; ++k )
+   for( Index j = 0 ; j < std::min( m , Index( US[ k ].size() ) ) ; ++j )
+    if( ( US[ k ][ j ] > 0 ) && ( US[ k ][ j ] < Inf< FNumber >() ) )
+     if( auto x = f_lp.S->get_flow_variable( k , j ) )
+      f_rho = std::max( f_rho , x->get_value() / US[ k ][ j ] );
+  }
 
- // what each pair gets: r_k - v_k, divided by rho, a loss within
- // dblLevelTol counting as none
- double tl = t;
+ // what each pair gets: its deficit (r_k in V( t ), D_k in R) minus its
+ // slack, divided by rho; a loss within dblLevelTol counting as none, save
+ // for the pairs of U in R, which give the level whatever it is
+ double tl = linear ? Inf< double >() : t;
  for( Index h = 0 ; h < v_comm.size() ; ++h ) {
   const double r = v_free[ h ] ? std::min( t , v_dem[ h ] ) : v_rate[ h ];
   auto x = f_lp.S->get_flow_variable( v_comm[ h ] , v_slack[ h ] );
-  const double g = ( r - ( x ? x->get_value() : 0 ) ) / f_rho;
+  const double g = ( ( linear ? v_dem[ h ] : r ) -
+                     ( x ? x->get_value() : 0 ) ) / f_rho;
+  if( linear && v_free[ h ] ) {
+   tl = std::min( tl , g );
+   continue;
+   }
   if( g >= r - f_lvl_tol * std::max( 1.0 , r ) )
    continue;
   if( ! v_free[ h ] )

@@ -136,10 +136,25 @@ namespace SMSpp_di_unipi_it
  * e.g., a :MILPSolver, or a LagrangianDualSolver, which relaxes the rows
  * "Rate" and, with intRecursive, the mutual capacity constraints of S, so
  * that its components are T and the MCFBlock of S; this is possible because
- * R has the shape it requires. The value of \f$ (P_i) \f$ is the lower
+ * R has the shape it requires. The value t of \f$ (P_i) \f$ is the lower
  * bound of the inner Solver [see Solver::get_lb()], hence, with a Lagrangian
  * Solver, the rates are exact up to its accuracy, and dblFreezeTol has to
- * be larger than the error of its multipliers. R is built, and the inner
+ * be larger than the error of its multipliers. The pairs are frozen at the
+ * level that the primal solution of the inner Solver certifies, as in the
+ * Newton method below: its flows, divided by the largest ratio
+ * \f$ \rho \geq 1 \f$ between the load of an arc and its capacity, or
+ * between the flow of a commodity and its individual capacity, send
+ * \f$ (D_k - s_k) / \rho \f$ to each pair, and the level is the smallest
+ * of these over the pairs of U, or t if it is within \f$ 10^{-12} \max\{
+ * 1 , t \} \f$ of it (so that an exact Solver gives t). This keeps an
+ * inexact inner Solver (e.g., an interior point method with no crossover)
+ * from freezing the pairs above \f$ t_i \f$, whose excess would sum up
+ * level after level until a Linear Program is empty; the level may also
+ * be above t, if the inner Solver ends with kLowPrecision and its lower
+ * bound is short of the value of its primal solution. A frozen pair that
+ * loses in it more than dblLevelTol \f$ \max\{ 1 , \bar{s}_k \} \f$
+ * of its rate makes compute() fail, and an inner Solver with no primal
+ * solution freezes at t, which is logged. R is built, and the inner
  * Solver attached to it, by the first compute() after the Block or the
  * BlockSolverConfig is set and after any Modification of the MMCFBlock.
  * Unless intScratch is set, the same inner Solver solves all the Linear
@@ -264,15 +279,17 @@ namespace SMSpp_di_unipi_it
  *   and get_ub()), are both finite and
  *   \f$ \bar{v} - \underline{v} \leq \varepsilon \max\{ 1 ,
  *   |\underline{v}| \} \f$, with \f$ \varepsilon \f$ this; otherwise
- *   compute() fails; with intSearch == 2, the largest \f$ \Delta \f$ of
- *   a level relative to \f$ \max\{ 1 , t_{lo} \} \f$, compute() failing
- *   if a Newton step does not decrease \f$ t_{hi} \f$ before, and the
- *   largest loss of the frozen commodities in the primal solution that
- *   gives \f$ t_{lo} \f$. The level is closed only when, besides, some
- *   pair of U is frozen by the rule of dblFreezeTol; otherwise the Newton
- *   method goes on at \f$ t_{hi} \f$ with a tighter accuracy, or by
- *   bisection [see intNewtonRetry, intNewtonBisect, intNewtonClose], since
- *   with inexact steps \f$ \Delta \leq \f$ dblLevelTol
+ *   compute() fails; also the largest loss of the frozen commodities, relative
+ *   to \f$ \max\{ 1 , \bar{s}_k \} \f$, in the primal solution of a linear
+ *   step that gives its level; with intSearch == 2, the largest \f$ \Delta \f$
+ *   of a level relative to \f$ \max\{ 1 , t_{lo} \} \f$, compute() failing if
+ *   a Newton step does not decrease \f$ t_{hi} \f$ before, and the largest
+ *   loss of the frozen commodities in the primal solution that gives \f$
+ *   t_{lo} \f$. The level is closed only when, besides, some pair of U is
+ *   frozen by the rule of dblFreezeTol; otherwise the Newton method goes on at
+ *   \f$ t_{hi} \f$ with a tighter accuracy, or by bisection [see
+ *   intNewtonRetry, intNewtonBisect, intNewtonClose], since with inexact steps
+ *   \f$ \Delta \leq \f$ dblLevelTol
  *   \f$ \max\{ 1 , t_{lo} \} \f$ does not make the gap small enough for
  *   any pair;
  *
@@ -300,16 +317,16 @@ namespace SMSpp_di_unipi_it
  * inner Solver (Linear Programs, or Newton steps) by get_num_LP(), the
  * iterations of the inner Solver by get_elapsed_iterations(), and
  * get_var_solution() writes the flows of the last feasible Linear Program,
- * which are max-min fair, into the Variable of the MMCFBlock (if it has
- * them); with intSearch == 2, those of the last primal solution, divided by
- * its \f$ \rho \f$, so that they are within the capacities, or those of
- * the Linear Program of intNewtonClose == 2 if a level was closed by it
- * last. The demand of each pair is given by get_demands(), the
+ * which are max-min fair, divided by its \f$ \rho \f$, so that they are within
+ * the capacities, into the Variable of the MMCFBlock (if it has them); with
+ * intSearch == 2, those of the last primal solution, divided by its \f$ \rho
+ * \f$, or those of the Linear Program of intNewtonClose == 2 if a level was
+ * closed by it last. The demand of each pair is given by get_demands(), the
  * \f$ \Delta \f$ of each level by get_level_gaps(), how it was closed by
  * get_level_closings(), and the certificates of a Newton step rejected by
  * get_rejected_certificates(); max_level() solves the Linear Program of the
- * linear method with some pairs fixed at given rates, with which a run can
- * be checked level by level. */
+ * linear method with some pairs fixed at given rates, with which a run can be
+ * checked level by level. */
 
 class MMCFMaxMinSolver : public Solver
 {
@@ -550,13 +567,15 @@ class MMCFMaxMinSolver : public Solver
  /** Returns kOK if all the commodities have been frozen, kError if the
   * Block is not an MMCFBlock, there is no inner Solver or the inner
   * Solver fails on a Linear Program that has a solution (the linear steps
-  * have one, since giving 0 to every commodity of U is feasible); the
-  * inner Solver ending a linear step with kLowPrecision is a failure, as
-  * its value may be far from the optimal one. With intSearch == 2, it
-  * returns kLowPrecision if all the commodities have been frozen but some
+  * have one, since giving 0 to every commodity of U is feasible); the inner
+  * Solver ending a linear step with kLowPrecision is a failure unless its
+  * bounds certify its value [see dblLevelTol], as it may be far from the
+  * optimal one, and so is a frozen commodity that loses more than dblLevelTol
+  * of its rate in the primal solution of a linear step. With intSearch == 2,
+  * it returns kLowPrecision if all the commodities have been frozen but some
   * level was closed at \f$ t_{lo} \f$ by intNewtonClose [see
-  * get_level_closings()]. The MMCFBlock is read_lock()-ed for the whole
-  * call, unless the identity of the Solver owns it already [see
+  * get_level_closings()]. The MMCFBlock is read_lock()-ed for the whole call,
+  * unless the identity of the Solver owns it already [see
   * Block::is_owned_by()]: kBlockLocked is returned if it cannot be. */
 
  int compute( bool changedvars = true ) override;
@@ -606,8 +625,10 @@ class MMCFMaxMinSolver : public Solver
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// returns \f$ \Delta = t_{hi} - t_{lo} \f$ of each level
- /** In the order of get_levels(); 0 with intSearch < 2 and for a level
-  * closed by the Linear Program of intNewtonClose == 2. */
+ /** In the order of get_levels(); with intSearch < 2, by how much the
+  * level that the primal solution certifies is below the value of the
+  * Linear Program, 0 if it is not, and 0 for a level closed by the Linear
+  * Program of intNewtonClose == 2. */
 
  [[nodiscard]] const Vec_double & get_level_gaps( void ) const {
   return( v_gap );
@@ -1038,13 +1059,16 @@ class MMCFMaxMinSolver : public Solver
  double ell( double t , const Vec_double & w , double kmu ) const;
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
- /// the level that the primal solution of S at r( t ) certifies
- /** The flows of S are divided by \f$ \rho \f$ (saved in f_rho); -Inf
-  * is returned if a frozen commodity loses more than dblLevelTol of its
-  * rate, otherwise the largest \f$ \tau \leq t \f$ such that each pair
-  * k of U gets at least \f$ \min\{ \tau , D_k \} \f$. */
+ /// the level that the primal solution of S at r( t ), or of R, certifies
+ /** The flows of S are divided by \f$ \rho \f$ (saved in f_rho), which
+  * with \p linear (R, whose deficits are the demands) also counts the
+  * individual capacities; -Inf is returned if a frozen commodity loses more
+  * than dblLevelTol of its rate, otherwise the largest \f$ \tau \leq t
+  * \f$ such that each pair k of U gets at least \f$ \min\{ \tau , D_k
+  * \} \f$, or with \p linear the smallest amount that a pair of U gets,
+  * whatever t is. */
 
- double primal_lo( double t );
+ double primal_lo( double t , bool linear = false );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// a level of intSearch == 2, returning false on failure

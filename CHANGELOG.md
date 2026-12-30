@@ -128,6 +128,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- the linear method of `MMCFMaxMinSolver` froze the pairs at the dual
+  level, minus the `get_lb()` of the inner `Solver`, which with an inexact
+  one is above the level and whose excess summed up from one level to the
+  next until a linear program was refused and `compute()` returned
+  `kError` (e.g., status 18 with the barrier of Gurobi without crossover on
+  the Topology Zoo); it now freezes them at the level that the primal
+  solution certifies, its flows divided by their largest ratio to the
+  capacities (also the individual ones), as the Newton method does, which
+  is the dual level when they are within 1e-12 of each other, as with an
+  exact `Solver`; `get_level_gaps()` gives the difference, a frozen pair
+  that loses more than `dblLevelTol` of its rate makes `compute()` fail,
+  the primal solution of a step ending with `kLowPrecision` is read as
+  well, and `get_var_solution()` gives the flows divided by that ratio
+
 - `MMCFNetworkDesignBlock` in `kSeparable` and the linear programs of
   `MMCFMaxMinSolver` tell each `AbstractBlock` to delete the containers of
   the `Variable` and `Constraint` given to it, which an `AbstractBlock`
