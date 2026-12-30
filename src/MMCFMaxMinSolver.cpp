@@ -872,7 +872,9 @@ bool MMCFMaxMinSolver::linear_step( void )
  const double t = - f_lp.inner->get_lb();
 
  // the level is the one that the primal solution, scaled, certifies,
- // unless it is t up to the rounding; without a primal solution, t
+ // if it is farther than dblLevelTol from t (an exact Solver, whose
+ // solution is feasible within its tolerances, gives t); without a primal
+ // solution, t
  double tc = t;
  if( f_lp.inner->has_var_solution() ) {
   const double g = primal_lo( t , true );
@@ -882,7 +884,7 @@ bool MMCFMaxMinSolver::linear_step( void )
            << "more than dblLevelTol of its rate" << std::endl;
    return( false );
    }
-  if( ! ( std::abs( g - t ) <= 1e-12 * std::max( 1.0 , t ) ) )
+  if( ! ( std::abs( g - t ) <= f_lvl_tol * std::max( 1.0 , t ) ) )
    tc = g;
   }
  else
@@ -1174,8 +1176,9 @@ double MMCFMaxMinSolver::primal_lo( double t , bool linear )
   }
 
  // what each pair gets: its deficit (r_k in V( t ), D_k in R) minus its
- // slack, divided by rho; a loss within dblLevelTol counting as none, save
- // for the pairs of U in R, which give the level whatever it is
+ // slack, divided by rho; a loss within dblLevelTol max{ 1 , r_k }, in R
+ // max{ 1 , D_k }, counting as none, save for the pairs of U in R, which
+ // give the level whatever it is
  double tl = linear ? Inf< double >() : t;
  for( Index h = 0 ; h < v_comm.size() ; ++h ) {
   const double r = v_free[ h ] ? std::min( t , v_dem[ h ] ) : v_rate[ h ];
@@ -1186,7 +1189,7 @@ double MMCFMaxMinSolver::primal_lo( double t , bool linear )
    tl = std::min( tl , g );
    continue;
    }
-  if( g >= r - f_lvl_tol * std::max( 1.0 , r ) )
+  if( g >= r - f_lvl_tol * std::max( 1.0 , linear ? v_dem[ h ] : r ) )
    continue;
   if( ! v_free[ h ] )
    return( -Inf< double >() );

@@ -135,12 +135,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `kError` (e.g., status 18 with the barrier of Gurobi without crossover on
   the Topology Zoo); it now freezes them at the level that the primal
   solution certifies, its flows divided by their largest ratio to the
-  capacities (also the individual ones), as the Newton method does, which
-  is the dual level when they are within 1e-12 of each other, as with an
-  exact `Solver`; `get_level_gaps()` gives the difference, a frozen pair
-  that loses more than `dblLevelTol` of its rate makes `compute()` fail,
-  the primal solution of a step ending with `kLowPrecision` is read as
-  well, and `get_var_solution()` gives the flows divided by that ratio
+  capacities (also the individual ones), as the Newton method does, when
+  this differs from the dual level by more than `dblLevelTol` relative
+  (a simplex method stays at the dual level); `get_level_gaps()` gives the
+  difference, a frozen pair that loses more than `dblLevelTol` of its
+  demand makes `compute()` fail, the primal solution of a step ending with
+  `kLowPrecision` is read as well, and `get_var_solution()` gives the
+  flows divided by that ratio; an inexact inner `Solver` may still end a
+  linear program with `kLowPrecision` and bounds too far apart, which
+  makes `compute()` fail as before
 
 - `MMCFNetworkDesignBlock` in `kSeparable` and the linear programs of
   `MMCFMaxMinSolver` tell each `AbstractBlock` to delete the containers of

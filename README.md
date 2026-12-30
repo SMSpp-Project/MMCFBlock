@@ -46,7 +46,8 @@ solving them with any `CDASolver` named by a `BlockSolverConfig`, e.g., a
 commodity (a step that this ends with `kLowPrecision` is used only if
 the bounds of the `CDASolver` on its value are within `dblLevelTol`, the
 pairs are frozen at the level that its primal solution, scaled within the
-capacities, certifies, and `intScratch` has each Linear Program solved by a new `CDASolver`, from
+capacities, certifies if this is farther than `dblLevelTol` from its value,
+and `intScratch` has each Linear Program solved by a new `CDASolver`, from
 scratch, as the reference of the re-optimization), or, with `intSearch` 2,
 by the Newton method on the Lagrangian dual of the capacities of the copy
 alone, whose components are uncapacitated min-cost flow problems, with
