@@ -97,6 +97,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `dblFreezeTol` of `MMCFMaxMinSolver` is relative to the largest dual of
+  the rows of the pairs not yet frozen, and no longer absolute: these duals
+  sum up to 1, and those of an interior point method without crossover (or
+  of a Lagrangian `Solver`) are shared among all the pairs at the level,
+  so that with thousands of them no dual was above the threshold and one
+  pair was frozen per linear program (e.g., 4687 linear programs on
+  Interoute of the Topology Zoo rather than about 690); the same rule
+  closes a level by the linear program of `intNewtonClose` 2
+
 - `MMCFBlock::get_slack_copy()` adds a hub node z and the arcs v -> z,
   open to the commodities of which v is an origin, and z -> v, open to
   those of which v is a destination, in place of one arc per pair of an
@@ -144,6 +153,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   flows divided by that ratio; an inexact inner `Solver` may still end a
   linear program with `kLowPrecision` and bounds too far apart, which
   makes `compute()` fail as before
+
+- a linear program of the linear method of `MMCFMaxMinSolver` that is not
+  accepted, or in whose primal solution a frozen pair loses more than
+  `dblLevelTol` of its demand, made `compute()` return `kError` (e.g., the
+  barrier of Gurobi without crossover on Interoute and Deltacom of the
+  Topology Zoo); it is now solved again by the `Solver` of
+  `strFallbackBSC`, if there is one, which freezes the pairs by its duals,
+  the rates of the frozen pairs lowered by `dblLevelTol` if they are not
+  routable, in which case `compute()` returns `kLowPrecision`; without
+  `strFallbackBSC` it fails as before
 
 - `MMCFNetworkDesignBlock` in `kSeparable` and the linear programs of
   `MMCFMaxMinSolver` tell each `AbstractBlock` to delete the containers of

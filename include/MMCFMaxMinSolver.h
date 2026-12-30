@@ -139,7 +139,14 @@ namespace SMSpp_di_unipi_it
  * R has the shape it requires. The value t of \f$ (P_i) \f$ is the lower
  * bound of the inner Solver [see Solver::get_lb()], hence, with a Lagrangian
  * Solver, the rates are exact up to its accuracy, and dblFreezeTol has to
- * be larger than the error of its multipliers. The pairs are frozen at the
+ * be larger than the relative error of its multipliers. The pairs of U
+ * whose row has a dual larger in absolute value than dblFreezeTol times
+ * the largest one of the rows of U are frozen: the duals of these rows sum
+ * up to 1, and a solution in the relative interior of the optimal face
+ * (that of an interior point method with no crossover, or of a Lagrangian
+ * Solver) shares that among all the pairs at the level, so that an
+ * absolute threshold would freeze one pair per Linear Program once they
+ * are more than its inverse. They are frozen at the
  * level that the primal solution of the inner Solver certifies, as in the
  * Newton method below: its flows, divided by the largest ratio
  * \f$ \rho \geq 1 \f$ between the load of an arc and its capacity, or
@@ -154,9 +161,14 @@ namespace SMSpp_di_unipi_it
  * also be above t, if the inner Solver ends with kLowPrecision and its
  * lower bound is short of the value of its primal solution. Such a Solver
  * may still end a Linear Program with kLowPrecision and bounds that do not
- * certify its value, and then compute() fails [see dblLevelTol]. A frozen
- * pair that loses in it more than dblLevelTol \f$ \max\{ 1 , D_k \} \f$
- * of its rate makes compute() fail, and an inner Solver with no primal
+ * certify its value [see dblLevelTol], or with a primal solution in which a
+ * frozen pair loses more than dblLevelTol \f$ \max\{ 1 , D_k \} \f$ of
+ * its rate: then the same Linear Program is solved by the Solver of
+ * strFallbackBSC, on a copy of its own, and the pairs are frozen by its
+ * duals; if the rates of the frozen pairs are not routable, each is
+ * lowered by dblLevelTol \f$ \max\{ 1 , rate \} \f$ (in the Linear
+ * Programs that follow too), and compute() returns kLowPrecision. With no
+ * strFallbackBSC compute() fails. An inner Solver with no primal
  * solution freezes at t, which is logged. R is built, and the inner
  * Solver attached to it, by the first compute() after the Block or the
  * BlockSolverConfig is set and after any Modification of the MMCFBlock.
@@ -266,11 +278,12 @@ namespace SMSpp_di_unipi_it
  *   against which re-optimization is measured);
  *
  * - dblFreezeTol [1e-6]: a commodity is frozen if the absolute value of
- *   the dual of its row is larger than this; if none is, the one of
- *   largest absolute value is; with intSearch == 2, the largest error on
- *   the rate of a frozen commodity, relative to \f$ \max\{ 1 , t_{lo}
- *   \} \f$. A pair is frozen if this holds for the certificate of
- *   \f$ t_{hi} \f$ or for any certificate kept [see intNewtonArchive];
+ *   the dual of its row is larger than this times the largest one of the
+ *   rows of U (the largest is frozen in any case); with intSearch == 2,
+ *   the largest error on the rate of a frozen commodity, relative to
+ *   \f$ \max\{ 1 , t_{lo} \} \f$. A pair is frozen if this holds for the
+ *   certificate of \f$ t_{hi} \f$ or for any certificate kept [see
+ *   intNewtonArchive];
  *   the gap of a certificate being about \f$ C \Delta \f$ plus the error
  *   of the step, some pair is frozen once \f$ \Delta \leq \f$
  *   dblFreezeTol \f$ \max\{ 1 , t_{lo} \} w_{\max} / C \f$, which is
@@ -282,10 +295,12 @@ namespace SMSpp_di_unipi_it
  *   and get_ub()), are both finite and
  *   \f$ \bar{v} - \underline{v} \leq \varepsilon \max\{ 1 ,
  *   |\underline{v}| \} \f$, with \f$ \varepsilon \f$ this; otherwise
- *   compute() fails; also the distance from the value of the Linear Program
- *   beyond which a linear step freezes at the level that its primal solution
- *   certifies, relative to \f$ \max\{ 1 , t \} \f$, and the largest loss of
- *   the frozen commodities in it, relative to \f$ \max\{ 1 , D_k \} \f$; with
+ *   compute() fails, unless with intSearch < 2 the Solver of
+ *   strFallbackBSC solves the Linear Program again; also the distance from
+ *   the value of the Linear Program beyond which a linear step freezes at
+ *   the level that its primal solution certifies, relative to
+ *   \f$ \max\{ 1 , t \} \f$, and the largest loss of the frozen
+ *   commodities in it, relative to \f$ \max\{ 1 , D_k \} \f$; with
  *   intSearch == 2, the largest \f$ \Delta \f$ of a level relative to \f$
  *   \max\{ 1 , t_{lo} \} \f$, compute() failing if a Newton step does not
  *   decrease \f$ t_{hi} \f$ before, and the largest loss of the frozen
@@ -314,7 +329,8 @@ namespace SMSpp_di_unipi_it
  *
  * - strFallbackBSC [""]: the filename of the BlockSolverConfig of the
  *   Linear Program of intNewtonClose == 2, and of max_level() with
- *   intSearch == 2.
+ *   intSearch == 2; with intSearch < 2, of the Linear Program of a linear
+ *   step whose inner Solver fails as said above.
  *
  * After compute() the rates are given by get_rates(), the value of each
  * linear step (level) by get_levels(), the number of compute() of the
@@ -495,17 +511,20 @@ class MMCFMaxMinSolver : public Solver
    * factory solves the Linear Program of intNewtonClose == 2 (a
    * :MILPSolver, as HiGHSMILPSolver in MMFLPBSCfg.txt), on a slack copy of
    * its own built at the first level closed so; with intSearch == 2 it is
-   * also the one of max_level(). "", the default, is none. */
+   * also the one of max_level(), and with intSearch < 2 it solves again a
+   * Linear Program that the inner Solver does not end within dblLevelTol
+   * (see the class comment). "", the default, is none. */
 
   strLastMMSPar  ///< first allowed string parameter for derived classes
   };
 
  /// how each level was closed, in the order of get_levels()
- /** eClosed by the Newton method, eForced by intNewtonClose == 1 (or 2
-  * with no strFallbackBSC), eFallback by the Linear Program of
-  * intNewtonClose == 2, eFallbackRelaxed by it with the rates of the
-  * frozen pairs lowered by dblLevelTol max{1, rate}; all eClosed with
-  * intSearch < 2. */
+ /** eClosed by the Newton method, or by the inner Solver of the linear
+  * one, eForced by intNewtonClose == 1 (or 2 with no strFallbackBSC),
+  * eFallback by the Linear Program of strFallbackBSC (that of
+  * intNewtonClose == 2, or a linear step solved again), eFallbackRelaxed by
+  * it with the rates of the frozen pairs lowered by dblLevelTol
+  * max{1, rate}. */
 
  enum level_closing { eClosed = 0 , eForced , eFallback ,
                       eFallbackRelaxed };
@@ -575,12 +594,15 @@ class MMCFMaxMinSolver : public Solver
   * Solver ending a linear step with kLowPrecision is a failure unless its
   * bounds certify its value [see dblLevelTol], as it may be far from the
   * optimal one, and so is a frozen commodity that loses more than dblLevelTol
-  * of its rate in the primal solution of a linear step. With intSearch == 2,
-  * it returns kLowPrecision if all the commodities have been frozen but some
-  * level was closed at \f$ t_{lo} \f$ by intNewtonClose [see
-  * get_level_closings()]. The MMCFBlock is read_lock()-ed for the whole call,
-  * unless the identity of the Solver owns it already [see
-  * Block::is_owned_by()]: kBlockLocked is returned if it cannot be. */
+  * of its rate in the primal solution of a linear step, unless the Solver
+  * of strFallbackBSC solves that Linear Program. It returns kLowPrecision
+  * if all the commodities have been frozen but, with intSearch == 2, some
+  * level was closed at \f$ t_{lo} \f$ by intNewtonClose, or, with
+  * intSearch < 2, the rates of the frozen pairs were lowered in the Linear
+  * Program of strFallbackBSC [see get_level_closings()]. The MMCFBlock is
+  * read_lock()-ed for the whole call, unless the identity of the Solver
+  * owns it already [see Block::is_owned_by()]: kBlockLocked is returned if
+  * it cannot be. */
 
  int compute( bool changedvars = true ) override;
 
@@ -632,7 +654,7 @@ class MMCFMaxMinSolver : public Solver
  /** In the order of get_levels(); with intSearch < 2, by how much the
   * level that the primal solution certifies is below the value of the
   * Linear Program, 0 if it is not, and 0 for a level closed by the Linear
-  * Program of intNewtonClose == 2. */
+  * Program of strFallbackBSC. */
 
  [[nodiscard]] const Vec_double & get_level_gaps( void ) const {
   return( v_gap );
@@ -982,8 +1004,9 @@ class MMCFMaxMinSolver : public Solver
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// freezes at min{ t , D } the pairs of U with a nonzero dual in \p L
- /** Those whose row in \p L has a dual larger than dblFreezeTol in
-  * absolute value, or, if none has and \p force, the one of largest. */
+ /** Those whose row in \p L has a dual larger in absolute value than
+  * dblFreezeTol times the largest one of the rows of U, or, if none has
+  * and \p force, the one of largest. */
 
  void freeze_by_duals( LinearLP & L , double t , bool force = true );
 
@@ -1004,6 +1027,27 @@ class MMCFMaxMinSolver : public Solver
  /// the linear step, returning false on failure
 
  bool linear_step( void );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// the Linear Program of f_fb given the frozen pairs, returning its value
+ /** At the rates of the frozen pairs, or, if it is empty with them, at
+  * those lowered by dblLevelTol \f$ \max\{ 1 , rate \} \f$, which are
+  * then written in \p rr (empty otherwise); the status of its Solver is
+  * written in \p st, and the value is as in lp_level(). */
+
+ double fallback_lp( int & st , Vec_double & rr );
+
+/*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
+ /// a linear step done by the Linear Program of strFallbackBSC
+ /** The step whose Linear Program was not accepted or whose primal
+  * solution has a frozen pair lose more than dblLevelTol: the same Linear
+  * Program solved by the Solver of strFallbackBSC [see fallback_lp()],
+  * the pairs frozen by its duals; if the rates of the frozen pairs were
+  * lowered they are those from now on, and compute() returns
+  * kLowPrecision. Returns false if there is no strFallbackBSC, or its
+  * Linear Program fails. */
+
+ bool linear_fallback( void );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// sets the deficits of the MCFBlock of S to r( t ) (intSearch == 2)
@@ -1172,7 +1216,8 @@ class MMCFMaxMinSolver : public Solver
  Vec_double v_arch_kmu;  ///< their kappa^T mu
  Index f_arch_next = 0;  ///< where the next one goes in the archive
  Index f_rejected = 0;   ///< certificates rejected in the last compute()
- bool f_forced = false;  ///< true if a level was closed at t_lo
+ bool f_forced = false;  ///< true if a level was closed at t_lo, or
+                         ///< frozen rates lowered by linear_fallback()
 
  Vec_double v_rate;  ///< the rate of each row (pair)
  Vec_double v_level; ///< the value of each linear step

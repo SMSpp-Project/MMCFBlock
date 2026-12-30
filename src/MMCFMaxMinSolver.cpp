@@ -301,7 +301,12 @@ int MMCFMaxMinSolver::compute( bool changedvars )
    return( f_status = kError );
   }
 
- return( f_status = kOK );
+ // kLowPrecision if the rates of the frozen pairs were lowered by the
+ // Linear Program of strFallbackBSC
+ f_status = kOK;
+ if( f_forced )
+  f_status = kLowPrecision;
+ return( f_status );
 
  }  // end( MMCFMaxMinSolver::compute )
 
@@ -805,22 +810,28 @@ void MMCFMaxMinSolver::freeze_by_duals( LinearLP & L , double t ,
              std::max( 0.0 , v_dem[ h ] - r ) );
   };
 
+ // the threshold is relative to the largest dual of the rows of U, which
+ // sum up to 1: a solution in the relative interior of the optimal face
+ // (an interior point method, a Lagrangian Solver) shares that among all
+ // the pairs at the level, each of which may be far below an absolute one
  Index hmax = Inf< Index >();
- double dmax = -1;
- bool any = false;
- for( Index h = 0 ; h < v_comm.size() ; ++h ) {
-  if( ! v_free[ h ] )
-   continue;
-  const double d = std::abs( ( *L.rows )[ h ].get_dual() );
-  if( d > dmax ) {
-   dmax = d;
-   hmax = h;
+ double dmax = 0;
+ for( Index h = 0 ; h < v_comm.size() ; ++h )
+  if( v_free[ h ] ) {
+   const double d = std::abs( ( *L.rows )[ h ].get_dual() );
+   if( ( d > dmax ) || ( hmax == Inf< Index >() ) ) {
+    dmax = d;
+    hmax = h;
+    }
    }
-  if( d > f_tol ) {
+
+ const double thr = f_tol * dmax;
+ bool any = false;
+ for( Index h = 0 ; h < v_comm.size() ; ++h )
+  if( v_free[ h ] && ( std::abs( ( *L.rows )[ h ].get_dual() ) > thr ) ) {
    freeze( h );
    any = true;
    }
-  }
  if( force && ( ! any ) && ( hmax < v_comm.size() ) )
   freeze( hmax );
  }
@@ -855,9 +866,12 @@ bool MMCFMaxMinSolver::linear_step( void )
 {
  f_lp.bound->set_lhs( 0 );
 
+ // a Linear Program that is not accepted, or whose primal solution has a
+ // frozen pair lose more than dblLevelTol, is solved again by the Solver
+ // of strFallbackBSC, if any
  const int st = solve( f_lp );
  if( ! accepted( f_lp , st ) )
-  return( false );
+  return( linear_fallback() );
 
  auto cda = dynamic_cast< CDASolver * >( f_lp.inner );
  if( ! cda )
@@ -882,7 +896,7 @@ bool MMCFMaxMinSolver::linear_step( void )
    if( f_log )
     *f_log << "MMCFMaxMinSolver: LP " << f_nlp << ", a frozen pair loses "
            << "more than dblLevelTol of its rate" << std::endl;
-   return( false );
+   return( linear_fallback() );
    }
   if( ! ( std::abs( g - t ) <= f_lvl_tol * std::max( 1.0 , t ) ) )
    tc = g;
@@ -1325,6 +1339,84 @@ bool MMCFMaxMinSolver::newton_forced( double t_lo , double t_hi )
 
 /*--------------------------------------------------------------------------*/
 
+double MMCFMaxMinSolver::fallback_lp( int & st , Vec_double & rr )
+{
+ // the frozen pairs at their rates, or, if these are not routable, at
+ // the rates lowered by dblLevelTol max{ 1 , rate }, which go in rr
+ std::vector< bool > fixed( v_comm.size() );
+ for( Index h = 0 ; h < v_comm.size() ; ++h )
+  fixed[ h ] = ! v_free[ h ];
+ rr.clear();
+ double ts = lp_level( f_fb , v_rate , fixed , st );
+ if( ts == -Inf< double >() ) {
+  rr = v_rate;
+  for( Index h = 0 ; h < v_comm.size() ; ++h )
+   if( fixed[ h ] )
+    rr[ h ] = std::max( 0.0 , rr[ h ] - f_lvl_tol *
+                        std::max( 1.0 , rr[ h ] ) );
+  ts = lp_level( f_fb , rr , fixed , st );
+  }
+ return( ts );
+ }
+
+/*--------------------------------------------------------------------------*/
+
+bool MMCFMaxMinSolver::linear_fallback( void )
+{
+ if( ! f_fb_bsc )
+  return( false );
+ if( ( ! f_fb.R ) && ( ! build_fallback() ) ) {
+  if( f_log && ( f_verb > 0 ) )
+   *f_log << "MMCFMaxMinSolver: no Solver of strFallbackBSC in this build"
+          << std::endl;
+  return( false );
+  }
+
+ int st;
+ Vec_double rr;
+ const double ts = fallback_lp( st , rr );
+ const bool relaxed = ! rr.empty();
+ if( ! std::isfinite( ts ) ) {
+  if( f_log )
+   *f_log << "MMCFMaxMinSolver: LP " << f_nlp << ", fallback LP status "
+          << st << " value " << ts << ( relaxed ? " relaxed" : "" )
+          << std::endl;
+  return( false );
+  }
+
+ auto cda = dynamic_cast< CDASolver * >( f_fb.inner );
+ if( ! cda )
+  throw( std::logic_error( "MMCFMaxMinSolver::linear_fallback: the Solver "
+                           "of strFallbackBSC gives no dual values" ) );
+ if( ! cda->has_dual_solution() )
+  return( false );
+ cda->get_dual_solution();
+
+ // the lowered rates are those of the frozen pairs from now on, as R has
+ // to be feasible with them
+ if( relaxed ) {
+  v_rate = std::move( rr );
+  f_forced = true;
+  }
+ push_level( ts , 0 , relaxed ? eFallbackRelaxed : eFallback );
+ const Index nfree = f_nfree;
+ freeze_by_duals( f_fb , ts );
+
+ for( Index h = 0 ; h < v_comm.size() ; ++h )
+  if( ! v_free[ h ] )
+   set_state( f_lp , h , v_dem[ h ] + f_dmax ,
+              std::max( 0.0 , v_dem[ h ] - v_rate[ h ] ) );
+
+ if( f_log && ( f_verb > 0 ) )
+  *f_log << "MMCFMaxMinSolver: fallback LP t " << std::setprecision( 12 )
+         << ts << " frozen " << nfree - f_nfree
+         << ( relaxed ? " relaxed" : "" ) << std::endl;
+
+ return( true );
+ }
+
+/*--------------------------------------------------------------------------*/
+
 bool MMCFMaxMinSolver::newton_fallback( double t_lo , double t_hi )
 {
  if( ! f_fb_bsc ) {
@@ -1342,21 +1434,10 @@ bool MMCFMaxMinSolver::newton_fallback( double t_lo , double t_hi )
 
  // the max-min value of the free pairs given the frozen ones at their
  // rates, or at those lowered by the losses that primal_lo() forgives
- std::vector< bool > fixed( v_comm.size() );
- for( Index h = 0 ; h < v_comm.size() ; ++h )
-  fixed[ h ] = ! v_free[ h ];
  int st;
- double ts = lp_level( f_fb , v_rate , fixed , st );
- bool relaxed = false;
- if( ts == -Inf< double >() ) {
-  Vec_double rr( v_rate );
-  for( Index h = 0 ; h < v_comm.size() ; ++h )
-   if( fixed[ h ] )
-    rr[ h ] = std::max( 0.0 , rr[ h ] - f_lvl_tol *
-                        std::max( 1.0 , rr[ h ] ) );
-  ts = lp_level( f_fb , rr , fixed , st );
-  relaxed = true;
-  }
+ Vec_double rr;
+ const double ts = fallback_lp( st , rr );
+ const bool relaxed = ! rr.empty();
  if( ! std::isfinite( ts ) ) {
   if( f_log && ( f_verb > 0 ) )
    *f_log << "MMCFMaxMinSolver: fallback LP status " << st << " value "
