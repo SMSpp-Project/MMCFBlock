@@ -130,8 +130,8 @@ namespace SMSpp_di_unipi_it
  * problem it has, starting from its previous solution, which stays
  * feasible.
  *
- * The inner Solver, registered to R, is the first Solver in the factory of
- * the BlockSolverConfig whose filename is the string parameter strInnerBSC,
+ * The inner Solver, registered to R, is the first Solver of the
+ * BlockSolverConfig whose filename is the string parameter strInnerBSC,
  * with its ComputeConfig: any CDASolver giving the dual values of the rows,
  * e.g., a :MILPSolver, or a LagrangianDualSolver, which relaxes the rows
  * "Rate" and, with intRecursive, the mutual capacity constraints of S, so
@@ -507,13 +507,13 @@ class MMCFMaxMinSolver : public Solver
   strInnerBSC = strLastAlgPar ,  ///< BlockSolverConfig of the inner one
 
   strFallbackBSC , ///< BlockSolverConfig of the Linear Program of a closing
-  /**< The filename of the BlockSolverConfig whose first Solver in the
-   * factory solves the Linear Program of intNewtonClose == 2 (a
-   * :MILPSolver, as HiGHSMILPSolver in MMFLPBSCfg.txt), on a slack copy of
-   * its own built at the first level closed so; with intSearch == 2 it is
-   * also the one of max_level(), and with intSearch < 2 it solves again a
-   * Linear Program that the inner Solver does not end within dblLevelTol
-   * (see the class comment). "", the default, is none. */
+  /**< The filename of the BlockSolverConfig whose first Solver solves the
+   * Linear Program of intNewtonClose == 2 (a :MILPSolver, as
+   * HiGHSMILPSolver in MMFLPBSCfg.txt), on a slack copy of its own built at
+   * the first level closed so; with intSearch == 2 it is also the one of
+   * max_level(), and with intSearch < 2 it solves again a Linear Program
+   * that the inner Solver does not end within dblLevelTol (see the class
+   * comment). "", the default, is none. */
 
   strLastMMSPar  ///< first allowed string parameter for derived classes
   };
@@ -691,8 +691,9 @@ class MMCFMaxMinSolver : public Solver
   * there is none (the pairs, hence the size of get_demands(), are only
   * known then); no level is recorded and get_rates() is not changed.
   * Returns -Inf if the Linear Program is empty, NaN if the structure
-  * cannot be built (the Block is not an MMCFBlock, or no Solver of the
-  * BlockSolverConfig is in the factory) or the inner Solver fails;
+  * cannot be built (the Block is not an MMCFBlock, or the first Solver of
+  * the BlockSolverConfig cannot be constructed [see new_first()]) or the
+  * inner Solver fails;
   * std::invalid_argument is thrown if \p rate or \p fixed are neither
   * empty nor of the size of get_demands(), or if build() throws it, and
   * std::logic_error with intSearch == 2 and no strFallbackBSC. */
@@ -888,8 +889,8 @@ class MMCFMaxMinSolver : public Solver
  /** R, with the sub-Block T holding t and the slack copy S, the rows
   * \f$ s_h + t \leq D_h \f$, the bound on t and the Objective min -t,
   * the current right-hand sides and capacities of the slack arcs, and the
-  * inner Solver made out of the BlockSolverConfig bsc (not owned), the
-  * is-th one of it, registered to R. With intSearch == 2, f_lp has S and
+  * inner Solver made out of the first Solver of the BlockSolverConfig bsc
+  * (not owned), registered to R. With intSearch == 2, f_lp has S and
   * the inner Solver of the Newton method only, registered to S. */
 
  struct LinearLP {
@@ -904,7 +905,6 @@ class MMCFMaxMinSolver : public Solver
   Vec_double cap;                 ///< the current capacity of a slack arc
   BlockSolverConfig * bsc = nullptr;  ///< the BlockSolverConfig of inner
   Solver * inner = nullptr;       ///< the inner Solver
-  Index is = 0;                   ///< its position in bsc
   bool used = false;              ///< true if inner has solved an LP
   };
 
@@ -913,18 +913,21 @@ class MMCFMaxMinSolver : public Solver
  /// builds the structure of compute() and attaches the inner Solver to it
  /** That is, f_lp, the pairs and, with intSearch == 2, the slack copy for
   * the Newton method. Returns false, leaving nothing built, if there is no
-  * MMCFBlock or no BlockSolverConfig or none of its Solver is in the
-  * factory; std::invalid_argument is thrown if a commodity has more than
-  * one origin and more than one destination. */
+  * MMCFBlock or no BlockSolverConfig or its first Solver cannot be
+  * constructed [see new_first()]; std::invalid_argument is thrown if a
+  * commodity has more than one origin and more than one destination. */
 
  bool build( void );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
- /// the first Solver of \p bsc that is in the factory (Inf if none)
- /** Or else, with the resolver of the core on, the first that it builds
-  * [see SMSpp_first_available() in SMSFactory.h]. */
+ /// a new Solver out of the first Solver of \p bsc, with its ComputeConfig
+ /** It is created by the factory [see Solver::new_Solver()]; nullptr is
+  * returned if \p bsc is nullptr or has no Solver, or if that Solver
+  * cannot be constructed (it is not in the build, nor built by the resolver
+  * of the core, or its constructor throws, e.g., for the lack of a
+  * license). */
 
- static Index first_in_factory( const BlockSolverConfig * bsc );
+ static Solver * new_first( const BlockSolverConfig * bsc );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// the Variable of the slack copy \p S, with all the flow costs 0
@@ -936,25 +939,28 @@ class MMCFMaxMinSolver : public Solver
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// builds R around the slack copy \p S and the inner Solver of \p L
  /** \p S has its Variable and zero costs [see zero_costs()], and the pairs
-  * are those of build(); the inner Solver is the \p is-th of \p bsc. */
+  * are those of build(); the inner Solver is \p inner, made out of \p bsc by
+  * new_first(), which \p L then owns. */
 
  void build_lp( LinearLP & L , MMCFBlock * S , BlockSolverConfig * bsc ,
-                Index is );
+                Solver * inner );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// builds f_fb out of a new slack copy, returning false if it cannot
- /** False is returned if there is no strFallbackBSC or none of its Solver
-  * is in the factory. */
+ /** False is returned if there is no strFallbackBSC or its first Solver
+  * cannot be constructed [see new_first()]. */
 
  bool build_fallback( void );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
- /// makes a new inner Solver of \p L out of its BlockSolverConfig
- /** It is registered to R, or to S if there is no R. For the inner Solver
-  * of the Newton method, its dblAbsAcc, dblRelAcc, dblUpCutOff and, if it
-  * has one, dblCutOffGap are saved [see dblNewtonAcc]. */
+ /// makes \p s the inner Solver of \p L, or a new one if it is nullptr
+ /** The new one is made out of the BlockSolverConfig of \p L by
+  * new_first(), and std::runtime_error is thrown if it cannot be. It is
+  * registered to R, or to S if there is no R. For the inner Solver of the
+  * Newton method, its dblAbsAcc, dblRelAcc, dblUpCutOff and, if it has
+  * one, dblCutOffGap are saved [see dblNewtonAcc]. */
 
- void new_inner( LinearLP & L );
+ void new_inner( LinearLP & L , Solver * s = nullptr );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// deletes R (or S) and the inner Solver of \p L, if any

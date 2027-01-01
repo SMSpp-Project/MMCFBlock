@@ -24,8 +24,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <iomanip>
+#include <memory>
 #include <numeric>
+#include <stdexcept>
 
 #include "CDASolver.h"
 #include "LinearFunction.h"
@@ -367,13 +370,22 @@ double MMCFMaxMinSolver::max_level( const Vec_double & rate ,
 /*--------------------------- PROTECTED METHODS ----------------------------*/
 /*--------------------------------------------------------------------------*/
 
-Index MMCFMaxMinSolver::first_in_factory( const BlockSolverConfig * bsc )
+Solver * MMCFMaxMinSolver::new_first( const BlockSolverConfig * bsc )
 {
- if( ! bsc )
-  return( Inf< Index >() );
- const auto & names = bsc->get_SolverNames();
- const auto is = SMSpp_first_available( names , Solver::has_Solver );
- return( is < names.size() ? Index( is ) : Inf< Index >() );
+ if( ( ! bsc ) || bsc->get_SolverNames().empty() )
+  return( nullptr );
+ // deleted if anything throws before it is returned
+ std::unique_ptr< Solver > s;
+ try {
+  s.reset( Solver::new_Solver( bsc->get_SolverNames().front() ) );
+  }
+ catch( const std::exception & ) {  // not in the build, or it cannot run
+  return( nullptr );
+  }
+ const auto & cfgs = bsc->get_SolverConfigs();
+ if( ( ! cfgs.empty() ) && cfgs.front() )
+  s->set_ComputeConfig( cfgs.front() );
+ return( s.release() );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -399,9 +411,9 @@ bool MMCFMaxMinSolver::build( void )
  if( ! ( mb && f_bsc ) )
   return( false );
 
- // the first Solver of the BlockSolverConfig that is in the factory
- const Index is = first_in_factory( f_bsc );
- if( is == Inf< Index >() )
+ // the first Solver of the BlockSolverConfig, deleted if this throws
+ std::unique_ptr< Solver > inner( new_first( f_bsc ) );
+ if( ! inner )
   return( false );
 
  // each commodity has one origin or one destination, so that the rate of
@@ -458,7 +470,7 @@ bool MMCFMaxMinSolver::build( void )
           *std::max_element( v_dem.begin() , v_dem.end() );
 
  if( f_search < 2 ) {
-  build_lp( f_lp , S , f_bsc , is );
+  build_lp( f_lp , S , f_bsc , inner.release() );
   return( true );
   }
 
@@ -512,8 +524,7 @@ bool MMCFMaxMinSolver::build( void )
 
  f_lp.S = S;
  f_lp.bsc = f_bsc;
- f_lp.is = is;
- new_inner( f_lp );
+ new_inner( f_lp , inner.release() );
  return( true );
 
  }  // end( MMCFMaxMinSolver::build )
@@ -521,7 +532,7 @@ bool MMCFMaxMinSolver::build( void )
 /*--------------------------------------------------------------------------*/
 
 void MMCFMaxMinSolver::build_lp( LinearLP & L , MMCFBlock * S ,
-                                 BlockSolverConfig * bsc , Index is )
+                                 BlockSolverConfig * bsc , Solver * inner )
 {
  L.S = S;
  L.R = new AbstractBlock();
@@ -579,8 +590,7 @@ void MMCFMaxMinSolver::build_lp( LinearLP & L , MMCFBlock * S ,
   L.cap[ h ] = US[ v_comm[ h ] ][ v_slack[ h ] ];
 
  L.bsc = bsc;
- L.is = is;
- new_inner( L );
+ new_inner( L , inner );
  }
 
 /*--------------------------------------------------------------------------*/
@@ -588,33 +598,37 @@ void MMCFMaxMinSolver::build_lp( LinearLP & L , MMCFBlock * S ,
 bool MMCFMaxMinSolver::build_fallback( void )
 {
  auto mb = dynamic_cast< MMCFBlock * >( f_Block );
- const Index is = first_in_factory( f_fb_bsc );
- if( ( ! mb ) || ( is == Inf< Index >() ) )
+ if( ! mb )
+  return( false );
+ std::unique_ptr< Solver > inner( new_first( f_fb_bsc ) );
+ if( ! inner )
   return( false );
 
  // a copy of its own: f_lp.S has the costs and the capacities of V( t )
  auto S = mb->get_slack_copy( 0 );
  zero_costs( S );
- build_lp( f_fb , S , f_fb_bsc , is );
+ build_lp( f_fb , S , f_fb_bsc , inner.release() );
  return( true );
  }
 
 /*--------------------------------------------------------------------------*/
 
-void MMCFMaxMinSolver::new_inner( LinearLP & L )
+void MMCFMaxMinSolver::new_inner( LinearLP & L , Solver * s )
 {
+ if( ! s )
+  s = new_first( L.bsc );
+ if( ! s )
+  throw( std::runtime_error( "MMCFMaxMinSolver::new_inner: the inner "
+                             "Solver cannot be constructed" ) );
+
  // the new one is registered before the old one goes, so that R always has
  // a Solver and keeps sending its Modification
- const auto & names = L.bsc->get_SolverNames();
- const auto & cfgs = L.bsc->get_SolverConfigs();
  auto old = L.inner;
 
- // the ComputeConfig may create Solvers of its own, that the log is passed
- // to
+ // the ComputeConfig, set by new_first(), may create Solvers of its own,
+ // that the log is passed to
  Block * top = L.R ? static_cast< Block * >( L.R ) : L.S;
- L.inner = Solver::new_Solver( names[ L.is ] );
- if( ( L.is < cfgs.size() ) && cfgs[ L.is ] )
-  L.inner->set_ComputeConfig( cfgs[ L.is ] );
+ L.inner = s;
  top->register_Solver( L.inner );
  if( f_log )
   L.inner->set_log( f_log );
