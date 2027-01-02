@@ -691,12 +691,12 @@ class MMCFMaxMinSolver : public Solver
   * there is none (the pairs, hence the size of get_demands(), are only
   * known then); no level is recorded and get_rates() is not changed.
   * Returns -Inf if the Linear Program is empty, NaN if the structure
-  * cannot be built (the Block is not an MMCFBlock, or the first Solver of
-  * the BlockSolverConfig cannot be constructed [see new_first()]) or the
-  * inner Solver fails;
-  * std::invalid_argument is thrown if \p rate or \p fixed are neither
-  * empty nor of the size of get_demands(), or if build() throws it, and
-  * std::logic_error with intSearch == 2 and no strFallbackBSC. */
+  * cannot be built (the Block is not an MMCFBlock, or the BlockSolverConfig
+  * has no Solver) or the inner Solver fails; what new_first() throws goes
+  * through, and std::invalid_argument is thrown if \p rate or \p fixed
+  * are neither empty nor of the size of get_demands(), or if build()
+  * throws it, and std::logic_error with intSearch == 2 and no
+  * strFallbackBSC. */
 
  double max_level( const Vec_double & rate ,
                    const std::vector< bool > & fixed );
@@ -913,19 +913,19 @@ class MMCFMaxMinSolver : public Solver
  /// builds the structure of compute() and attaches the inner Solver to it
  /** That is, f_lp, the pairs and, with intSearch == 2, the slack copy for
   * the Newton method. Returns false, leaving nothing built, if there is no
-  * MMCFBlock or no BlockSolverConfig or its first Solver cannot be
-  * constructed [see new_first()]; std::invalid_argument is thrown if a
-  * commodity has more than one origin and more than one destination. */
+  * MMCFBlock or no BlockSolverConfig or no Solver in it; what new_first()
+  * throws goes through, and std::invalid_argument is thrown if a commodity
+  * has more than one origin and more than one destination. */
 
  bool build( void );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// a new Solver out of the first Solver of \p bsc, with its ComputeConfig
- /** It is created by the factory [see Solver::new_Solver()]; nullptr is
-  * returned if \p bsc is nullptr or has no Solver, or if that Solver
-  * cannot be constructed (it is not in the build, nor built by the resolver
-  * of the core, or its constructor throws, e.g., for the lack of a
-  * license). */
+ /** It is created by the factory [see Solver::new_Solver()], whose
+  * exceptions go through (e.g., std::invalid_argument if the Solver is not
+  * in the build, nor built by the resolver of the core), as do those of its
+  * constructor and of its ComputeConfig; nullptr is returned if \p bsc is
+  * nullptr or has no Solver. */
 
  static Solver * new_first( const BlockSolverConfig * bsc );
 
@@ -947,15 +947,15 @@ class MMCFMaxMinSolver : public Solver
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// builds f_fb out of a new slack copy, returning false if it cannot
- /** False is returned if there is no strFallbackBSC or its first Solver
-  * cannot be constructed [see new_first()]. */
+ /** False is returned if there is no strFallbackBSC or no Solver in it;
+  * what new_first() throws goes through. */
 
  bool build_fallback( void );
 
 /*- - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
  /// makes \p s the inner Solver of \p L, or a new one if it is nullptr
  /** The new one is made out of the BlockSolverConfig of \p L by
-  * new_first(), and std::runtime_error is thrown if it cannot be. It is
+  * new_first(), std::logic_error being thrown if it has no Solver. It is
   * registered to R, or to S if there is no R. For the inner Solver of the
   * Newton method, its dblAbsAcc, dblRelAcc, dblUpCutOff and, if it has
   * one, dblCutOffGap are saved [see dblNewtonAcc]. */

@@ -24,7 +24,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <exception>
 #include <iomanip>
 #include <memory>
 #include <numeric>
@@ -375,13 +374,8 @@ Solver * MMCFMaxMinSolver::new_first( const BlockSolverConfig * bsc )
  if( ( ! bsc ) || bsc->get_SolverNames().empty() )
   return( nullptr );
  // deleted if anything throws before it is returned
- std::unique_ptr< Solver > s;
- try {
-  s.reset( Solver::new_Solver( bsc->get_SolverNames().front() ) );
-  }
- catch( const std::exception & ) {  // not in the build, or it cannot run
-  return( nullptr );
-  }
+ std::unique_ptr< Solver > s( Solver::new_Solver(
+                                      bsc->get_SolverNames().front() ) );
  const auto & cfgs = bsc->get_SolverConfigs();
  if( ( ! cfgs.empty() ) && cfgs.front() )
   s->set_ComputeConfig( cfgs.front() );
@@ -618,8 +612,8 @@ void MMCFMaxMinSolver::new_inner( LinearLP & L , Solver * s )
  if( ! s )
   s = new_first( L.bsc );
  if( ! s )
-  throw( std::runtime_error( "MMCFMaxMinSolver::new_inner: the inner "
-                             "Solver cannot be constructed" ) );
+  throw( std::logic_error( "MMCFMaxMinSolver::new_inner: no Solver in "
+                           "the BlockSolverConfig" ) );
 
  // the new one is registered before the old one goes, so that R always has
  // a Solver and keeps sending its Modification
